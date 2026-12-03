@@ -38,6 +38,7 @@ class ScanSource:
     members: List[Tuple[int, str]]  # (frame index, file path or zip member name), sorted
     signature: tuple              # changes whenever the scan changes on disk
     mtime: float                  # newest modification time (for "newest scan")
+    mask: str = ""                # mask file used for integration (from the first frame's header)
 
     @property
     def n_frames(self) -> int:
@@ -113,6 +114,62 @@ def _zip_sources(entry: os.DirEntry, zip_cache: dict) -> List[ScanSource]:
     return out
 
 
+def mask_from_meta(meta: dict) -> str:
+    """Mask file named in a pyFAI header ('none' if integrated without a mask, '' if unknown)."""
+    if "mask_file" not in meta:
+        return ""
+    v = meta["mask_file"].strip()
+    if v.lower() in ("none", "", "null"):
+        return "none"
+    for pre in ("fabio://", "file://"):
+        if v.lower().startswith(pre):
+            v = v[len(pre):]
+    return v
+
+
+def mask_basename(mask: str) -> str:
+    return mask.replace("\\", "/").rsplit("/", 1)[-1] if mask else ""
+
+
+def read_header(src: ScanSource, member: Optional[str] = None, max_bytes: int = 16384) -> dict:
+    """Parse only the '# key = value' header of one frame (the first by default)."""
+    member = member or src.members[0][1]
+    if src.kind == "zip":
+        with zipfile.ZipFile(src.path) as z, z.open(member) as f:
+            b = f.read(max_bytes)
+    else:
+        with open(member, "rb") as f:
+            b = f.read(max_bytes)
+    meta = {}
+    for line in b.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s[:1] not in (b"#", b"!", b";"):
+            break
+        t = s[1:].decode("latin-1", "replace")
+        if "=" in t:
+            k, v = t.split("=", 1)
+            meta[k.strip()] = v.strip()
+    return meta
+
+
+def _attach_masks(found: Dict[str, ScanSource], cache: dict) -> None:
+    for src in found.values():
+        if not src.members:
+            continue
+        ck = ("hdr", src.kind, src.path, src.members[0][1])
+        if ck not in cache:
+            try:
+                meta = read_header(src)
+            except (OSError, KeyError, zipfile.BadZipFile):
+                continue
+            if not meta:  # file just created, header not written yet
+                continue
+            cache[ck] = mask_from_meta(meta)
+        src.mask = cache[ck]
+
+
 def discover(roots: Iterable[str], max_depth: int = 4, include_zip: bool = True,
              zip_cache: Optional[dict] = None) -> Dict[str, ScanSource]:
     """Find all scans under the given root folders (non-recursive into zips' contents beyond listing)."""
@@ -162,6 +219,7 @@ def discover(roots: Iterable[str], max_depth: int = 4, include_zip: bool = True,
                 mt = max(i[2] for i in items)
                 sig = ("dir", d, len(items), mt, sum(i[3] for i in items))
                 add(ScanSource(prefix, "dir", d, [(i[0], i[1]) for i in items], sig, mt))
+    _attach_masks(found, zip_cache)
     return found
 
 
@@ -218,6 +276,11 @@ class Scan:
     complete: bool = True             # False if some frames were unreadable (still writing)
     meta: dict = field(default_factory=dict)
     load_time: float = 0.0
+    masks: List[str] = field(default_factory=list)  # mask file per frame (from each header)
+
+    @property
+    def mask_set(self) -> List[str]:
+        return sorted(set(m for m in self.masks if m))
 
     @property
     def n_frames(self) -> int:
@@ -240,7 +303,7 @@ def load_scan(src: ScanSource, prev: Optional[Scan] = None) -> Scan:
     zf = zipfile.ZipFile(src.path) if src.kind == "zip" and todo else None
     q_ref = prev.q if prev is not None else None
     meta = dict(prev.meta) if prev is not None else {}
-    new_I, new_s, new_idx, new_names = [], [], [], []
+    new_I, new_s, new_idx, new_names, new_masks = [], [], [], [], []
     complete = True
     try:
         now = time.time()
@@ -272,6 +335,7 @@ def load_scan(src: ScanSource, prev: Optional[Scan] = None) -> Scan:
             new_s.append(s)
             new_idx.append(idx)
             new_names.append(m)
+            new_masks.append(mask_from_meta(md))
     finally:
         if zf is not None:
             zf.close()
@@ -281,14 +345,17 @@ def load_scan(src: ScanSource, prev: Optional[Scan] = None) -> Scan:
         s_all = np.vstack([prev.sigma] + new_s) if new_s else prev.sigma
         idx_all = np.concatenate([prev.frame_idx, np.array(new_idx, dtype=int)])
         loaded = set(prev.loaded) | set(new_names)
+        masks_all = list(prev.masks) + new_masks
     else:
         if not new_I:
             raise ValueError(f"no readable frames in {src.path}")
         I_all, s_all = np.vstack(new_I), np.vstack(new_s)
         idx_all = np.array(new_idx, dtype=int)
         loaded = set(new_names)
+        masks_all = new_masks
     order = np.argsort(idx_all, kind="stable")
     if np.any(order != np.arange(len(order))):
         I_all, s_all, idx_all = I_all[order], s_all[order], idx_all[order]
+        masks_all = [masks_all[i] for i in order]
     return Scan(src.key, src, np.asarray(q_ref, dtype=float), I_all, s_all, idx_all,
-                loaded, complete, meta, time.time() - t0)
+                loaded, complete, meta, time.time() - t0, masks_all)

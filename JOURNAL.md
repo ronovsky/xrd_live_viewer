@@ -4,6 +4,18 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-03 — v0.1.1: mask file shown per scan
+
+* User request: each scan should show which mask file was used for its integration.
+* Taken from the pyFAI header (`# mask_file = fabio:///…/20261201_mask_with_Soller_DT.edf`).
+  For the scan list, only the first frame's header is read once per scan during discovery
+  (first 16 kB, cached), so polling stays cheap. When a scan loads, the mask of every frame
+  is kept. If masks differ within a scan, the frame bar turns red and lists them (CONTRACT B13).
+* Tests: new `test_mask_from_header` (11/11 pass). The smoke test on the MA7305 folder shows
+  `20261201_mask_with_Soller_DT.edf` for all 8 scans, with the y-window invariant still at 0
+  violations. The live test passes.
+* Repo published: https://github.com/ronovsky/xrd_live_viewer (private).
+
 ## 2026-12-03 — clarifications from the user; Rietx assessed
 
 * **Data at the beamline arrive as both loose `.xye` and `.zip`.** Both were already supported

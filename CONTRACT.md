@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.1.0** (2026-12-03)
+Version covered: **0.1.1** (2026-12-03)
 
 ---
 
@@ -92,6 +92,13 @@ azimuthally averaged ring at small angle, no polarisation, no texture, no
 peak overlap). Positions are exact for the lattice parameters in `phases.json`.
 They are for identification, not quantification.
 
+**B13 — Integration mask.** Every scan shows the mask file it was integrated with, read from the
+pyFAI header line `# mask_file = …` (the `fabio://` prefix is dropped). The scan list has a *Mask*
+column (file name; full path in the tooltip), taken from the first frame's header. The frame bar shows
+the mask next to the scan name. The mask of every frame is read when the scan loads; if a scan mixes
+masks, the frame bar turns red, shows the current frame's mask, and lists all masks in its tooltip.
+`none` = integrated without a mask; `?` = no `mask_file` line in the header.
+
 **B12 — Persistence.** Folder, options, enabled phases, q range and window layout are
 stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
 
@@ -134,6 +141,6 @@ Not implemented. Intended shape, so the current code stays compatible:
 
 | Check | Command |
 |---|---|
-| Unit tests (phases, SNIP, parsing, partial writes) | `python tests/test_core.py` or `python -m pytest -q` |
+| Unit tests (phases, SNIP, parsing, partial writes, mask header) | `python tests/test_core.py` or `python -m pytest -q` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |

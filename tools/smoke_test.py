@@ -43,6 +43,8 @@ def main():
     w.show()
     wait(app, lambda: w.scan is not None)
     print("scans found:", len(w.sources), "opened:", w.scan.key, w.scan.I.shape)
+    print("masks:", {k: os.path.basename(s.mask) for k, s in w.sources.items()})
+    print("header label:", w.lbl_mask.text())
 
     w.vb1.setXRange(4.2, 5.0, padding=0)  # around Pt/Ir 220
     bad = 0

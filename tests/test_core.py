@@ -122,6 +122,24 @@ def test_truncated_file_is_retried():
         scanio.MIN_AGE_S = old
 
 
+def test_mask_from_header():
+    d = tempfile.mkdtemp()
+    q = np.linspace(0.2, 19, 100)
+    hdr = "# mask_file = fabio:///data/visitor/ma7305/calibration/{m}" + chr(10)
+    zp = os.path.join(d, "m_0001_0010_p4_lima1.zip")
+    with zipfile.ZipFile(zp, "w") as z:
+        for i, m in enumerate(["maskA.edf", "maskA.edf", "maskB.edf"]):
+            z.writestr(f"m_0001_0010_p4_lima1_{i:04d}.xye", hdr.format(m=m) + _frame_text(q, 1 + 0 * q))
+    src = scanio.discover([d], 0)["m_0001_0010_p4_lima1"]
+    assert src.mask == "/data/visitor/ma7305/calibration/maskA.edf"
+    assert scanio.mask_basename(src.mask) == "maskA.edf"
+    s = scanio.load_scan(src)
+    assert [scanio.mask_basename(m) for m in s.masks] == ["maskA.edf", "maskA.edf", "maskB.edf"]
+    assert len(s.mask_set) == 2
+    assert scanio.mask_from_meta({"mask_file": "None"}) == "none"
+    assert scanio.mask_from_meta({}) == ""
+
+
 def test_two_theta_conversion():
     arr, md = scanio.parse_xy_bytes(b"# unit = 2th_deg\n# poni.wavelength = 1.5406e-10\n10 1\n20 2\n")
     q = scanio._to_q(arr[:, 0], md)

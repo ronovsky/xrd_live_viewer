@@ -165,6 +165,8 @@ class MainWindow(QtWidgets.QMainWindow):
         bar = QtWidgets.QHBoxLayout()
         self.lbl_scan = QtWidgets.QLabel("no scan")
         self.lbl_scan.setStyleSheet("font-weight:600")
+        self.lbl_mask = QtWidgets.QLabel("")
+        self.lbl_mask.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.btn_prev = QtWidgets.QToolButton(text="◀")
         self.btn_next = QtWidgets.QToolButton(text="▶")
         self.slider = FrameSlider()
@@ -174,7 +176,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_play = QtWidgets.QPushButton("Play")
         self.btn_play.setCheckable(True)
         self.spin_fps = QtWidgets.QSpinBox(minimum=1, maximum=60, value=10, suffix=" fps")
-        for w in (self.lbl_scan, self.btn_prev, self.slider, self.btn_next, self.lbl_frame, self.btn_play, self.spin_fps):
+        for w in (self.lbl_scan, self.lbl_mask, self.btn_prev, self.slider, self.btn_next, self.lbl_frame, self.btn_play, self.spin_fps):
             bar.addWidget(w, 1 if w is self.slider else 0)
         vl.addLayout(bar)
 
@@ -269,7 +271,7 @@ class MainWindow(QtWidgets.QMainWindow):
         pl.addWidget(g)
 
         self.tree = QtWidgets.QTreeWidget()
-        self.tree.setHeaderLabels(["Scan", "Frames", "Modified", "Source"])
+        self.tree.setHeaderLabels(["Scan", "Frames", "Modified", "Source", "Mask"])
         self.tree.setRootIsDecorated(False)
         self.tree.setAlternatingRowColors(True)
         self.tree.setSortingEnabled(False)
@@ -476,14 +478,16 @@ class MainWindow(QtWidgets.QMainWindow):
                 s.key, str(s.n_frames),
                 time.strftime("%m-%d %H:%M:%S", time.localtime(s.mtime)),
                 "zip" if s.kind == "zip" else "folder",
+                scanio.mask_basename(s.mask) or "?",
             ])
+            it.setToolTip(4, s.mask or "mask not found in header")
             it.setData(0, Qt.UserRole, s.key)
             it.setToolTip(0, s.path)
             it.setTextAlignment(1, Qt.AlignRight)
             self.tree.addTopLevelItem(it)
             if s.key == self.current_key:
                 sel_item = it
-        for c in (1, 2, 3):
+        for c in (1, 2, 3, 4):
             self.tree.resizeColumnToContents(c)
         if sel_item is not None:
             sel_item.setSelected(True)
@@ -680,7 +684,25 @@ class MainWindow(QtWidgets.QMainWindow):
         tot = np.nansum(s.I[f])
         self.lbl_frame.setText(f"frame {f:4d}/{s.n_frames - 1}  #{s.frame_idx[f]:04d}")
         self.lbl_frame.setToolTip(f"ΣI = {tot:.4g}")
+        self._show_mask()
         self._auto_y()
+
+    def _show_mask(self):
+        s = self.scan
+        masks = s.mask_set
+        cur = s.masks[self.frame] if self.frame < len(s.masks) else ""
+        if not masks:
+            self.lbl_mask.setText("mask: ? (not in header)")
+            self.lbl_mask.setStyleSheet("color:#888")
+            self.lbl_mask.setToolTip("")
+        elif len(masks) == 1:
+            self.lbl_mask.setText(f"mask: {scanio.mask_basename(masks[0])}")
+            self.lbl_mask.setStyleSheet("color:#333")
+            self.lbl_mask.setToolTip(masks[0])
+        else:
+            self.lbl_mask.setText(f"mask: {scanio.mask_basename(cur) or '?'}  (⚠ {len(masks)} different masks in scan)")
+            self.lbl_mask.setStyleSheet("color:#c00; font-weight:600")
+            self.lbl_mask.setToolTip("Masks used in this scan:" + chr(10) + chr(10).join(masks))
 
     def _auto_y(self):
         if self.P is None or not self.chk_autoy.isChecked():

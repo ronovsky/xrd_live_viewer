@@ -51,6 +51,7 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Phase info | hover a line: the status bar shows phase, hkl, d and I_rel |
 | Lattice parameters | edit `xrdlive/phases.json`, then press *Reload* |
 | Live measurement | tick *Follow last frame*; *Auto-open newest scan* switches to new scans |
+| Integration mask | shown next to the scan name and in the *Mask* column; turns red if a scan mixes masks |
 | Colour scale | drag the levels in the histogram to the right of the heatmap |
 
 ## Update
