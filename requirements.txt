@@ -1,0 +1,3 @@
+numpy>=1.23
+PySide6>=6.5
+pyqtgraph>=0.13.3

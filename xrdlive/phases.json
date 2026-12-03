@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "_format": "cell = [a, b, c, alpha, beta, gamma] (Å, deg). atoms = [element, x, y, z, occupancy, B(Å^2)], listed as the full set of positions that centering does NOT generate. centering = P/I/F/C. Alternatively give 'sticks' = [{d (Å), I, hkl}]. Edit and press 'Reload phases' in the viewer.",
+  "phases": [
+    {
+      "name": "Pt", "color": "#1f77b4", "enabled": true,
+      "description": "Pt fcc Fm-3m, a = 3.9231 Å (ICDD 04-0802)",
+      "cell": [3.9231, 3.9231, 3.9231, 90, 90, 90], "centering": "F",
+      "atoms": [["Pt", 0, 0, 0, 1, 0.4]]
+    },
+    {
+      "name": "Ir", "color": "#d62728", "enabled": true,
+      "description": "Ir fcc Fm-3m, a = 3.8394 Å (ICDD 06-0598)",
+      "cell": [3.8394, 3.8394, 3.8394, 90, 90, 90], "centering": "F",
+      "atoms": [["Ir", 0, 0, 0, 1, 0.3]]
+    },
+    {
+      "name": "IrO2", "color": "#ff7f0e", "enabled": true,
+      "description": "IrO2 rutile P4_2/mnm, a = 4.4983, c = 3.1544 Å, x(O) = 0.308",
+      "cell": [4.4983, 4.4983, 3.1544, 90, 90, 90], "centering": "P",
+      "atoms": [["Ir", 0, 0, 0, 1, 0.3], ["Ir", 0.5, 0.5, 0.5, 1, 0.3],
+                ["O", 0.308, 0.308, 0, 1, 0.5], ["O", 0.692, 0.692, 0, 1, 0.5],
+                ["O", 0.808, 0.192, 0.5, 1, 0.5], ["O", 0.192, 0.808, 0.5, 1, 0.5]]
+    },
+    {
+      "name": "α-Ti", "color": "#7f7f7f", "enabled": false,
+      "description": "α-Ti hcp P6_3/mmc, a = 2.9508, c = 4.6855 Å (ICDD 44-1294)",
+      "cell": [2.9508, 2.9508, 4.6855, 90, 90, 120], "centering": "P",
+      "atoms": [["Ti", 0.33333, 0.66667, 0.25, 1, 0.5], ["Ti", 0.66667, 0.33333, 0.75, 1, 0.5]]
+    },
+    {
+      "name": "β-Ti", "color": "#bcbd22", "enabled": false,
+      "description": "β-Ti bcc Im-3m, a = 3.3065 Å (ICDD 44-1288; stabilised in Ti alloys)",
+      "cell": [3.3065, 3.3065, 3.3065, 90, 90, 90], "centering": "I",
+      "atoms": [["Ti", 0, 0, 0, 1, 0.5]]
+    },
+    {
+      "name": "TiO2 rutile", "color": "#9467bd", "enabled": false,
+      "description": "TiO2 rutile P4_2/mnm, a = 4.5937, c = 2.9587 Å, x(O) = 0.3048 (ICDD 21-1276)",
+      "cell": [4.5937, 4.5937, 2.9587, 90, 90, 90], "centering": "P",
+      "atoms": [["Ti", 0, 0, 0, 1, 0.4], ["Ti", 0.5, 0.5, 0.5, 1, 0.4],
+                ["O", 0.3048, 0.3048, 0, 1, 0.5], ["O", 0.6952, 0.6952, 0, 1, 0.5],
+                ["O", 0.8048, 0.1952, 0.5, 1, 0.5], ["O", 0.1952, 0.8048, 0.5, 1, 0.5]]
+    },
+    {
+      "name": "TiO2 anatase", "color": "#e377c2", "enabled": false,
+      "description": "TiO2 anatase I4_1/amd (origin 1), a = 3.7852, c = 9.5139 Å, z(O) = 0.2081 (ICDD 21-1272)",
+      "cell": [3.7852, 3.7852, 9.5139, 90, 90, 90], "centering": "I",
+      "atoms": [["Ti", 0, 0, 0, 1, 0.4], ["Ti", 0, 0.5, 0.25, 1, 0.4],
+                ["O", 0, 0, 0.2081, 1, 0.5], ["O", 0, 0, 0.7919, 1, 0.5],
+                ["O", 0, 0.5, 0.4581, 1, 0.5], ["O", 0, 0.5, 0.0419, 1, 0.5]]
+    },
+    {
+      "name": "δ-TiH2", "color": "#8c564b", "enabled": false,
+      "description": "δ-TiH2 fluorite Fm-3m, a = 4.454 Å (ICDD 25-0982); hydride in Ti PTLs / bipolar plates",
+      "cell": [4.454, 4.454, 4.454, 90, 90, 90], "centering": "F",
+      "atoms": [["Ti", 0, 0, 0, 1, 0.5], ["H", 0.25, 0.25, 0.25, 1, 1.0], ["H", 0.75, 0.75, 0.75, 1, 1.0]]
+    },
+    {
+      "name": "Graphite-2H", "color": "#2ca02c", "enabled": false,
+      "description": "Graphite 2H P6_3/mmc, a = 2.464, c = 6.711 Å",
+      "cell": [2.464, 2.464, 6.711, 90, 90, 120], "centering": "P",
+      "atoms": [["C", 0, 0, 0.25, 1, 0.5], ["C", 0, 0, 0.75, 1, 0.5],
+                ["C", 0.33333, 0.66667, 0.25, 1, 0.5], ["C", 0.66667, 0.33333, 0.75, 1, 0.5]]
+    },
+    {
+      "name": "Diamond", "color": "#17becf", "enabled": false,
+      "description": "Diamond Fd-3m, a = 3.5668 Å",
+      "cell": [3.5668, 3.5668, 3.5668, 90, 90, 90], "centering": "F",
+      "atoms": [["C", 0, 0, 0, 1, 0.2], ["C", 0.25, 0.25, 0.25, 1, 0.2]]
+    },
+    {
+      "name": "C turbostratic", "color": "#5a9e3a", "enabled": false,
+      "description": "Carbon black / turbostratic C (approximate band positions; peaks are broad and asymmetric)",
+      "sticks": [{"d": 3.55, "I": 100, "hkl": "002"}, {"d": 2.10, "I": 35, "hkl": "10"},
+                 {"d": 1.76, "I": 6, "hkl": "004"}, {"d": 1.21, "I": 15, "hkl": "11"}]
+    }
+  ]
+}

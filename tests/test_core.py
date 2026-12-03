@@ -1,0 +1,138 @@
+"""Unit tests (no GUI).  Run:  python -m pytest -q   (or  python tests/test_core.py)"""
+import os
+import sys
+import tempfile
+import zipfile
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from xrdlive import phases as ph  # noqa: E402
+from xrdlive import processing as proc  # noqa: E402
+from xrdlive import scanio  # noqa: E402
+
+HEADER = "# unit = q_A^-1\n# nbpt_rad = {n}\n# poni.wavelength = 1.5498e-11\n"
+
+
+def _frame_text(q, I):
+    return HEADER.format(n=len(q)) + "\n".join(f"{a:.8e} {b:.8e} {np.sqrt(max(b, 0)):.8e}" for a, b in zip(q, I)) + "\n"
+
+
+def _refl(name):
+    p = {x.name: x for x in ph.load_phases(qmax=12)}[name]
+    return {r.hkl: r for r in p.reflections}
+
+
+# ------------------------------------------------------------------ phases
+def test_fcc_extinctions_and_positions():
+    r = _refl("Pt")
+    assert "100" not in r and "110" not in r and "210" not in r
+    assert set(["111", "200", "220", "311", "222"]) <= set(r)
+    assert abs(r["220"].q - 4.5297) < 2e-3          # 2π·√8 / 3.9231
+    assert r["111"].rel == 100
+
+
+def test_rutile_strongest():
+    r = _refl("IrO2")
+    top = sorted(r.values(), key=lambda x: -x.rel)[:3]
+    assert {t.hkl for t in top} == {"110", "101", "211"}
+    r = _refl("TiO2 rutile")
+    assert max(r.values(), key=lambda x: x.rel).hkl == "110"
+
+
+def test_anatase_screw_axis():
+    r = _refl("TiO2 anatase")
+    assert "002" not in r and "004" in r
+    assert max(r.values(), key=lambda x: x.rel).hkl == "101"
+
+
+def test_diamond_and_graphite():
+    r = _refl("Diamond")
+    assert "200" not in r and "222" not in r and "111" in r
+    g = _refl("Graphite-2H")
+    assert max(g.values(), key=lambda x: x.rel).hkl == "002"
+    assert "001" not in g
+
+
+def test_hcp_ti():
+    r = _refl("α-Ti")
+    assert max(r.values(), key=lambda x: x.rel).hkl == "101"
+    assert "001" not in r
+
+
+# ------------------------------------------------------------------ processing
+def test_snip_recovers_peak_on_sloped_background():
+    q = np.linspace(0.5, 10, 3000)
+    bg = 1e6 * np.exp(-q / 3) + 2e5
+    peak = 3e5 * np.exp(-0.5 * ((q - 4.5) / 0.02) ** 2)
+    est = proc.snip(bg + peak, proc.window_points(q, 0.4))
+    resid = (bg + peak) - est
+    assert abs(resid.max() - 3e5) / 3e5 < 0.1
+    assert np.abs(resid[np.abs(q - 4.5) > 0.5]).max() < 0.02 * bg.min()
+
+
+def test_fill_nan():
+    a = np.array([[1, np.nan, 3, 4.0]])
+    assert np.allclose(proc.fill_nan(a), [[1, 2, 3, 4]])
+
+
+# ------------------------------------------------------------------ io
+def test_discover_and_load_dir_and_zip():
+    d = tempfile.mkdtemp()
+    q = np.linspace(0.2, 19, 500)
+    os.makedirs(os.path.join(d, "live"))
+    for i in range(5):
+        with open(os.path.join(d, "live", f"sampleA_0001_0007_p4_lima1_{i:04d}.xye"), "w") as f:
+            f.write(_frame_text(q, 100 + i + 0 * q))
+    zp = os.path.join(d, "sampleB_0001_0008_p4_lima1.zip")
+    with zipfile.ZipFile(zp, "w") as z:
+        for i in (2, 0, 1):  # out of order on purpose
+            z.writestr(f"sampleB_0001_0008_p4_lima1_{i:04d}.xye", _frame_text(q, 10 * (i + 1) + 0 * q))
+    srcs = scanio.discover([d], max_depth=2)
+    assert set(srcs) == {"sampleA_0001_0007_p4_lima1", "sampleB_0001_0008_p4_lima1"}
+    old = scanio.MIN_AGE_S
+    scanio.MIN_AGE_S = 0
+    try:
+        a = scanio.load_scan(srcs["sampleA_0001_0007_p4_lima1"])
+    finally:
+        scanio.MIN_AGE_S = old
+    assert a.I.shape == (5, 500) and np.allclose(a.I[:, 0], [100, 101, 102, 103, 104])
+    b = scanio.load_scan(srcs["sampleB_0001_0008_p4_lima1"])
+    assert list(b.frame_idx) == [0, 1, 2] and np.allclose(b.I[:, 0], [10, 20, 30])
+
+
+def test_truncated_file_is_retried():
+    d = tempfile.mkdtemp()
+    q = np.linspace(0.2, 19, 400)
+    full = _frame_text(q, 5 + 0 * q)
+    p0 = os.path.join(d, "x_0001_0009_p4_lima1_0000.xye")
+    p1 = os.path.join(d, "x_0001_0009_p4_lima1_0001.xye")
+    open(p0, "w").write(full)
+    open(p1, "w").write(full[: len(full) // 2].rsplit("\n", 1)[0] + "\n")  # clean cut at a line end
+    old = scanio.MIN_AGE_S
+    scanio.MIN_AGE_S = 0
+    try:
+        s = scanio.load_scan(scanio.discover([d], 0)["x_0001_0009_p4_lima1"])
+        assert s.n_frames == 1 and not s.complete
+        open(p1, "w").write(full)
+        s2 = scanio.load_scan(scanio.discover([d], 0)["x_0001_0009_p4_lima1"], s)
+        assert s2.n_frames == 2 and s2.complete
+    finally:
+        scanio.MIN_AGE_S = old
+
+
+def test_two_theta_conversion():
+    arr, md = scanio.parse_xy_bytes(b"# unit = 2th_deg\n# poni.wavelength = 1.5406e-10\n10 1\n20 2\n")
+    q = scanio._to_q(arr[:, 0], md)
+    assert abs(q[0] - 4 * np.pi / 1.5406 * np.sin(np.deg2rad(5))) < 1e-9
+
+
+if __name__ == "__main__":
+    n = 0
+    for k, f in list(globals().items()):
+        if k.startswith("test_") and callable(f):
+            f()
+            n += 1
+            print("ok", k)
+    print(f"{n} tests passed")

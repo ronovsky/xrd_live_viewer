@@ -1,0 +1,842 @@
+"""Main window of the live XRD scan viewer."""
+from __future__ import annotations
+
+import json
+import os
+import time
+from collections import OrderedDict
+from typing import Dict, Optional
+
+import numpy as np
+import pyqtgraph as pg
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
+
+from . import __version__
+from . import phases as ph
+from . import processing as proc
+from . import scanio
+
+pg.setConfigOptions(imageAxisOrder="row-major", antialias=False, background="w", foreground="k")
+
+HEATMAP_MIN_I = 15.0  # heatmap shows only the strong reference lines (it gets crowded)
+AXIS_W = 70  # fixed left-axis width so the 1D plot and the stick strip line up
+
+
+# =========================================================================== backend
+class Backend(QObject):
+    """Lives in a worker thread: polls the folder(s) and loads scans."""
+
+    sourcesUpdated = Signal(object)  # dict key -> ScanSource
+    scanLoaded = Signal(object)      # scanio.Scan
+    message = Signal(str)
+    polled = Signal(float, float)    # timestamp, duration
+
+    def __init__(self):
+        super().__init__()
+        self.roots = []
+        self.depth = 4
+        self.poll_ms = 3000
+        self.sources: Dict[str, scanio.ScanSource] = {}
+        self.cache: "OrderedDict[str, scanio.Scan]" = OrderedDict()
+        self.cache_max = 8
+        self.wanted: Optional[str] = None
+        self._zip_cache = {}
+        self._timer: Optional[QTimer] = None
+
+    @Slot()
+    def start(self):
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.poll)
+        self._timer.start(0)
+
+    @Slot(object, int, int)
+    def configure(self, roots, depth, poll_ms):
+        self.roots, self.depth, self.poll_ms = list(roots), int(depth), int(poll_ms)
+        if self._timer is not None:
+            self._timer.start(0)
+
+    @Slot(str)
+    def request(self, key):
+        self.wanted = key
+        self._load(key, force_emit=True)
+
+    @Slot()
+    def poll(self):
+        t0 = time.time()
+        try:
+            srcs = scanio.discover(self.roots, self.depth, zip_cache=self._zip_cache)
+            if {k: s.signature for k, s in srcs.items()} != {k: s.signature for k, s in self.sources.items()}:
+                self.sources = srcs
+                self.sourcesUpdated.emit(dict(srcs))
+            if self.wanted and self.wanted in srcs:
+                self._load(self.wanted)
+        except Exception as e:  # never let the poll loop die
+            self.message.emit(f"Poll error: {e!r}")
+        finally:
+            self.polled.emit(t0, time.time() - t0)
+            if self._timer is not None:
+                self._timer.start(self.poll_ms)
+
+    def _load(self, key, force_emit=False):
+        src = self.sources.get(key)
+        if src is None:
+            return
+        prev = self.cache.get(key)
+        if prev is not None and prev.complete and prev.source.signature == src.signature:
+            if force_emit:
+                self.scanLoaded.emit(prev)
+            return
+        try:
+            scan = scanio.load_scan(src, prev)
+        except Exception as e:
+            self.message.emit(f"Could not load {key}: {e}")
+            return
+        self.cache[key] = scan
+        self.cache.move_to_end(key)
+        while len(self.cache) > self.cache_max:
+            self.cache.popitem(last=False)
+        self.scanLoaded.emit(scan)
+        n_new = scan.n_frames - (prev.n_frames if prev is not None else 0)
+        self.message.emit(f"Loaded {key}: {scan.n_frames} frames (+{n_new}) in {scan.load_time:.2f} s")
+
+
+# =========================================================================== helpers
+def pairs(xs, y0, y1):
+    xs = np.asarray(xs, float)
+    x = np.repeat(xs, 2)
+    if np.ndim(y1) == 0:
+        y = np.tile([y0, y1], len(xs)).astype(float)
+    else:
+        y = np.column_stack([np.full(len(xs), y0), y1]).ravel()
+    return x, y
+
+
+class FrameSlider(QtWidgets.QSlider):
+    def __init__(self):
+        super().__init__(Qt.Horizontal)
+        self.setFocusPolicy(Qt.NoFocus)  # arrow keys are handled by the window
+        self.setMinimum(0)
+        self.setTracking(True)
+
+
+# =========================================================================== main window
+class MainWindow(QtWidgets.QMainWindow):
+    sigConfigure = Signal(object, int, int)
+    sigRequest = Signal(str)
+
+    def __init__(self, folder: Optional[str] = None, poll_s: Optional[float] = None,
+                 depth: Optional[int] = None, phases_path: Optional[str] = None,
+                 settings: Optional[QtCore.QSettings] = None):
+        super().__init__()
+        self.setWindowTitle(f"XRD live viewer {__version__}")
+        self.settings = settings or QtCore.QSettings("MA7305", "xrdlive")
+        self.phases_path = phases_path or ph.DEFAULT_PATH
+        self.phases = []
+        self.phase_checks = {}
+        self.sources: Dict[str, scanio.ScanSource] = {}
+        self.current_key: Optional[str] = None
+        self.scan: Optional[scanio.Scan] = None
+        self.frame = 0
+        self.P = None          # processed intensities (nf, nq), linear
+        self.BG = None         # background for display (nf, nq) or None
+        self.floor = 1.0
+        self.bg_cache = {}     # key -> (window_pts, bg (nf, nq))
+        self.filled_cache = {}  # key -> (n_frames, filled I)
+        self._levels_key = None
+        self._updating_line = False
+        self._first_sources = True
+
+        self._build_ui()
+        self._restore_settings(folder, poll_s, depth)
+        self._load_phases()
+        self._start_backend()
+
+    # ------------------------------------------------------------------ UI
+    def _build_ui(self):
+        self.resize(1700, 950)
+        central = QtWidgets.QWidget()
+        self.setCentralWidget(central)
+        vl = QtWidgets.QVBoxLayout(central)
+        vl.setContentsMargins(4, 4, 4, 4)
+
+        # --- frame bar
+        bar = QtWidgets.QHBoxLayout()
+        self.lbl_scan = QtWidgets.QLabel("no scan")
+        self.lbl_scan.setStyleSheet("font-weight:600")
+        self.btn_prev = QtWidgets.QToolButton(text="◀")
+        self.btn_next = QtWidgets.QToolButton(text="▶")
+        self.slider = FrameSlider()
+        self.lbl_frame = QtWidgets.QLabel("frame –")
+        self.lbl_frame.setMinimumWidth(170)
+        self.lbl_frame.setFont(QtGui.QFont("Consolas", 10))
+        self.btn_play = QtWidgets.QPushButton("Play")
+        self.btn_play.setCheckable(True)
+        self.spin_fps = QtWidgets.QSpinBox(minimum=1, maximum=60, value=10, suffix=" fps")
+        for w in (self.lbl_scan, self.btn_prev, self.slider, self.btn_next, self.lbl_frame, self.btn_play, self.spin_fps):
+            bar.addWidget(w, 1 if w is self.slider else 0)
+        vl.addLayout(bar)
+
+        # --- plots
+        self.split = QtWidgets.QSplitter(Qt.Horizontal)
+        vl.addWidget(self.split, 1)
+
+        left = QtWidgets.QSplitter(Qt.Vertical)
+        self.pw = pg.PlotWidget()
+        self.p1 = self.pw.getPlotItem()
+        self.p1.setLabel("bottom", "q", units="Å⁻¹")
+        self.p1.setLabel("left", "I")
+        self.p1.getAxis("left").setWidth(AXIS_W)
+        self.p1.showGrid(x=True, y=True, alpha=0.15)
+        self.vb1 = self.p1.getViewBox()
+        self.vb1.setMouseMode(pg.ViewBox.RectMode)
+        self.vb1.disableAutoRange()
+        self.curve_ref = self.p1.plot(pen=pg.mkPen((150, 150, 150), width=1))
+        self.curve_bg = self.p1.plot(pen=pg.mkPen((230, 120, 0), width=1, style=Qt.DashLine))
+        self.curve = self.p1.plot(pen=pg.mkPen((20, 20, 20), width=1.3))
+        self.curve.setZValue(10)
+        left.addWidget(self.pw)
+
+        self.sw = pg.PlotWidget()
+        self.p2 = self.sw.getPlotItem()
+        self.p2.getAxis("left").setWidth(AXIS_W)
+        self.p2.hideButtons()
+        self.p2.setMouseEnabled(x=True, y=False)
+        self.p2.setXLink(self.p1)
+        self.p2.getAxis("bottom").setStyle(showValues=False)
+        self.p2.setMenuEnabled(False)
+        left.addWidget(self.sw)
+        left.setStretchFactor(0, 5)
+        left.setStretchFactor(1, 1)
+        self.split.addWidget(left)
+
+        right = QtWidgets.QWidget()
+        hl = QtWidgets.QHBoxLayout(right)
+        hl.setContentsMargins(0, 0, 0, 0)
+        self.hw = pg.PlotWidget()
+        self.p3 = self.hw.getPlotItem()
+        self.p3.setLabel("bottom", "q", units="Å⁻¹")
+        self.p3.setLabel("left", "frame")
+        self.vb3 = self.p3.getViewBox()
+        self.vb3.invertY(True)
+        self.p3.setXLink(self.p1)
+        self.img = pg.ImageItem()
+        self.p3.addItem(self.img)
+        self.frame_line = pg.InfiniteLine(angle=0, movable=True, pen=pg.mkPen((255, 40, 40), width=1.5),
+                                          hoverPen=pg.mkPen((255, 120, 0), width=3))
+        self.frame_line.setZValue(20)
+        self.p3.addItem(self.frame_line)
+        self.hist = pg.HistogramLUTWidget(image=self.img)
+        try:
+            self.hist.gradient.loadPreset("viridis")
+        except Exception:
+            self.img.setColorMap(pg.colormap.get("viridis"))
+        hl.addWidget(self.hw, 1)
+        hl.addWidget(self.hist)
+        self.split.addWidget(right)
+        self.split.setStretchFactor(0, 3)
+        self.split.setStretchFactor(1, 2)
+
+        # phase line items (created in _load_phases)
+        self.phase_items = []
+
+        # --- side panel (dock)
+        dock = QtWidgets.QDockWidget("Data & display", self)
+        dock.setObjectName("controls")
+        dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
+        panel = QtWidgets.QWidget()
+        pl = QtWidgets.QVBoxLayout(panel)
+
+        g = QtWidgets.QGroupBox("Experiment folder (watched)")
+        gl = QtWidgets.QGridLayout(g)
+        self.ed_folder = QtWidgets.QLineEdit()
+        self.ed_folder.setPlaceholderText(r"e.g. \\server\visitor\ma7305\id31\20261201\PROCESSED_DATA")
+        self.btn_browse = QtWidgets.QPushButton("…")
+        self.btn_browse.setFixedWidth(30)
+        self.spin_depth = QtWidgets.QSpinBox(minimum=0, maximum=10, value=4)
+        self.spin_poll = QtWidgets.QDoubleSpinBox(minimum=0.5, maximum=600, value=3, suffix=" s", decimals=1)
+        self.chk_newest = QtWidgets.QCheckBox("Auto-open newest scan")
+        self.chk_follow = QtWidgets.QCheckBox("Follow last frame (live)")
+        gl.addWidget(self.ed_folder, 0, 0, 1, 3)
+        gl.addWidget(self.btn_browse, 0, 3)
+        gl.addWidget(QtWidgets.QLabel("Subfolder depth"), 1, 0)
+        gl.addWidget(self.spin_depth, 1, 1)
+        gl.addWidget(QtWidgets.QLabel("Poll"), 2, 0)
+        gl.addWidget(self.spin_poll, 2, 1)
+        gl.addWidget(self.chk_newest, 3, 0, 1, 4)
+        gl.addWidget(self.chk_follow, 4, 0, 1, 4)
+        pl.addWidget(g)
+
+        self.tree = QtWidgets.QTreeWidget()
+        self.tree.setHeaderLabels(["Scan", "Frames", "Modified", "Source"])
+        self.tree.setRootIsDecorated(False)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setSortingEnabled(False)
+        self.tree.header().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        self.tree.setMinimumHeight(180)
+        pl.addWidget(self.tree, 2)
+
+        g = QtWidgets.QGroupBox("Display")
+        gl = QtWidgets.QGridLayout(g)
+        self.cmb_mode = QtWidgets.QComboBox()
+        self.cmb_mode.addItems(proc.MODES)
+        self.spin_bgwin = QtWidgets.QDoubleSpinBox(minimum=0.02, maximum=5, value=0.40, singleStep=0.05,
+                                                   decimals=2, suffix=" Å⁻¹")
+        self.spin_bgwin.setToolTip("SNIP window: features broader than this are treated as background")
+        self.chk_autoy = QtWidgets.QCheckBox("Auto-fit Y to visible q window")
+        self.chk_autoy.setChecked(True)
+        self.chk_log1d = QtWidgets.QCheckBox("log I (pattern)")
+        self.chk_loghm = QtWidgets.QCheckBox("log I (heatmap)")
+        self.chk_loghm.setChecked(True)
+        self.chk_showbg = QtWidgets.QCheckBox("Show SNIP background")
+        self.chk_ref = QtWidgets.QCheckBox("Overlay frame")
+        self.spin_ref = QtWidgets.QSpinBox(minimum=0, maximum=0)
+        gl.addWidget(QtWidgets.QLabel("Intensity"), 0, 0)
+        gl.addWidget(self.cmb_mode, 0, 1, 1, 2)
+        gl.addWidget(QtWidgets.QLabel("Bg window"), 1, 0)
+        gl.addWidget(self.spin_bgwin, 1, 1)
+        gl.addWidget(self.chk_autoy, 2, 0, 1, 3)
+        gl.addWidget(self.chk_log1d, 3, 0, 1, 2)
+        gl.addWidget(self.chk_loghm, 3, 2)
+        gl.addWidget(self.chk_showbg, 4, 0, 1, 3)
+        gl.addWidget(self.chk_ref, 5, 0)
+        gl.addWidget(self.spin_ref, 5, 1)
+        pl.addWidget(g)
+
+        g = QtWidgets.QGroupBox("Reference phases")
+        self.phase_layout = QtWidgets.QGridLayout(g)
+        self.phase_box = g
+        pl.addWidget(g)
+        hb = QtWidgets.QHBoxLayout()
+        self.spin_minI = QtWidgets.QDoubleSpinBox(minimum=0, maximum=100, value=5, decimals=1, suffix=" %")
+        self.spin_minI.setToolTip("Draw lines only for reflections stronger than this (relative to strongest)")
+        self.chk_hmlines = QtWidgets.QCheckBox("on heatmap (≥15 %)")
+        self.chk_hmlines.setChecked(True)
+        self.btn_reload_ph = QtWidgets.QPushButton("Reload")
+        self.btn_reload_ph.setToolTip("Re-read phases.json (edit lattice parameters there)")
+        hb.addWidget(QtWidgets.QLabel("min I"))
+        hb.addWidget(self.spin_minI)
+        hb.addWidget(self.chk_hmlines)
+        hb.addWidget(self.btn_reload_ph)
+        pl.addLayout(hb)
+        pl.addStretch(0)
+
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(panel)
+        dock.setWidget(scroll)
+        dock.setMinimumWidth(340)
+        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+
+        # --- status bar
+        self.status_cursor = QtWidgets.QLabel()
+        self.status_cursor.setFont(QtGui.QFont("Consolas", 9))
+        self.status_poll = QtWidgets.QLabel()
+        self.statusBar().addWidget(self.status_cursor, 1)
+        self.statusBar().addPermanentWidget(self.status_poll)
+
+        # --- signals
+        self.slider.valueChanged.connect(self.set_frame)
+        self.btn_prev.clicked.connect(lambda: self.step(-1))
+        self.btn_next.clicked.connect(lambda: self.step(+1))
+        self.play_timer = QTimer(self)
+        self.play_timer.timeout.connect(self._play_tick)
+        self.btn_play.toggled.connect(self._toggle_play)
+        self.spin_fps.valueChanged.connect(lambda v: self.play_timer.setInterval(int(1000 / v)))
+        self.btn_browse.clicked.connect(self._browse)
+        self.ed_folder.editingFinished.connect(self._configure_backend)
+        self.spin_depth.valueChanged.connect(self._configure_backend)
+        self.spin_poll.valueChanged.connect(self._configure_backend)
+        self.tree.itemSelectionChanged.connect(self._tree_selected)
+        self.cmb_mode.currentIndexChanged.connect(lambda *_: self._recompute(reset_levels=True))
+        self.spin_bgwin.valueChanged.connect(lambda *_: self._recompute(reset_levels=True))
+        self.chk_loghm.toggled.connect(lambda *_: self._update_heatmap(reset_levels=True))
+        self.chk_log1d.toggled.connect(lambda *_: self._show_frame())
+        self.chk_showbg.toggled.connect(lambda *_: self._recompute())
+        self.chk_ref.toggled.connect(lambda *_: self._show_frame())
+        self.spin_ref.valueChanged.connect(lambda *_: self._show_frame())
+        self.chk_autoy.toggled.connect(lambda *_: self._auto_y())
+        self.spin_minI.valueChanged.connect(lambda *_: self._draw_phases())
+        self.chk_hmlines.toggled.connect(lambda *_: self._draw_phases())
+        self.btn_reload_ph.clicked.connect(self._load_phases)
+        self.vb1.sigXRangeChanged.connect(lambda *_: self._auto_y())
+        self.vb1.sigYRangeChanged.connect(lambda *_: self._update_phase_line_y())
+        self.frame_line.sigPositionChanged.connect(self._frame_line_moved)
+        self.pw.scene().sigMouseMoved.connect(self._hover_main)
+        self.hw.scene().sigMouseMoved.connect(self._hover_heat)
+        self.pw.scene().sigMouseClicked.connect(self._click_main)
+        self.hw.scene().sigMouseClicked.connect(self._click_heat)
+
+        for key, fn in ((Qt.Key_Right, lambda: self.step(1)), (Qt.Key_Left, lambda: self.step(-1)),
+                        (Qt.Key_PageDown, lambda: self.step(10)), (Qt.Key_PageUp, lambda: self.step(-10)),
+                        (Qt.Key_Home, lambda: self.set_frame(0)),
+                        (Qt.Key_End, lambda: self.set_frame(10 ** 9)),
+                        (Qt.Key_Space, lambda: self.btn_play.toggle())):
+            sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
+            sc.activated.connect(fn)
+
+    # ------------------------------------------------------------------ settings
+    def _restore_settings(self, folder, poll_s, depth):
+        s = self.settings
+        self.ed_folder.setText(folder or s.value("folder", "", str))
+        self.spin_depth.setValue(depth if depth is not None else int(s.value("depth", 4)))
+        self.spin_poll.setValue(poll_s if poll_s is not None else float(s.value("poll", 3.0)))
+        self.chk_newest.setChecked(s.value("newest", True, bool))
+        self.chk_follow.setChecked(s.value("follow", False, bool))
+        self.cmb_mode.setCurrentIndex(int(s.value("mode", 0)))
+        self.spin_bgwin.setValue(float(s.value("bgwin", 0.40)))
+        self.chk_autoy.setChecked(s.value("autoy", True, bool))
+        self.chk_log1d.setChecked(s.value("log1d", False, bool))
+        self.chk_loghm.setChecked(s.value("loghm", True, bool))
+        self.spin_minI.setValue(float(s.value("minI", 5.0)))
+        self.chk_hmlines.setChecked(s.value("hmlines", True, bool))
+        try:
+            self._phase_state = json.loads(s.value("phases_on", "{}", str))
+        except Exception:
+            self._phase_state = {}
+        xr = s.value("xrange", None)
+        try:
+            x0, x1 = float(xr[0]), float(xr[1])
+        except Exception:
+            x0, x1 = 0.5, 10.0
+        self.vb1.setXRange(x0, x1, padding=0)
+        if s.value("geometry") is not None:
+            self.restoreGeometry(s.value("geometry"))
+        if s.value("winstate") is not None:
+            self.restoreState(s.value("winstate"))
+        if s.value("split") is not None:
+            self.split.restoreState(s.value("split"))
+
+    def _save_settings(self):
+        s = self.settings
+        s.setValue("folder", self.ed_folder.text())
+        s.setValue("depth", self.spin_depth.value())
+        s.setValue("poll", self.spin_poll.value())
+        s.setValue("newest", self.chk_newest.isChecked())
+        s.setValue("follow", self.chk_follow.isChecked())
+        s.setValue("mode", self.cmb_mode.currentIndex())
+        s.setValue("bgwin", self.spin_bgwin.value())
+        s.setValue("autoy", self.chk_autoy.isChecked())
+        s.setValue("log1d", self.chk_log1d.isChecked())
+        s.setValue("loghm", self.chk_loghm.isChecked())
+        s.setValue("minI", self.spin_minI.value())
+        s.setValue("hmlines", self.chk_hmlines.isChecked())
+        s.setValue("phases_on", json.dumps({n: c.isChecked() for n, c in self.phase_checks.items()}))
+        s.setValue("xrange", list(self.vb1.viewRange()[0]))
+        s.setValue("geometry", self.saveGeometry())
+        s.setValue("winstate", self.saveState())
+        s.setValue("split", self.split.saveState())
+
+    def closeEvent(self, ev):
+        self._save_settings()
+        self._wthread.quit()
+        self._wthread.wait(3000)
+        super().closeEvent(ev)
+
+    # ------------------------------------------------------------------ backend
+    def _start_backend(self):
+        self._wthread = QThread(self)
+        self.backend = Backend()
+        self.backend.moveToThread(self._wthread)
+        self._wthread.started.connect(self.backend.start)
+        self.sigConfigure.connect(self.backend.configure, Qt.QueuedConnection)
+        self.sigRequest.connect(self.backend.request, Qt.QueuedConnection)
+        self.backend.sourcesUpdated.connect(self._sources_updated)
+        self.backend.scanLoaded.connect(self._scan_loaded)
+        self.backend.message.connect(lambda m: self.statusBar().showMessage(m, 6000))
+        self.backend.polled.connect(self._polled)
+        self._wthread.start()
+        self._configure_backend()
+
+    def _configure_backend(self):
+        roots = [r.strip().strip('"') for r in self.ed_folder.text().split(";") if r.strip()]
+        self.sigConfigure.emit(roots, self.spin_depth.value(), int(self.spin_poll.value() * 1000))
+
+    def _browse(self):
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Experiment folder", self.ed_folder.text())
+        if d:
+            self.ed_folder.setText(os.path.normpath(d))
+            self._configure_backend()
+
+    def _polled(self, t, dt):
+        n = len(self.sources)
+        self.status_poll.setText(f"{n} scans · last poll {time.strftime('%H:%M:%S', time.localtime(t))} ({dt:.2f} s)")
+
+    # ------------------------------------------------------------------ scan list
+    def _sources_updated(self, srcs):
+        old_keys = set(self.sources)
+        self.sources = srcs
+        order = sorted(srcs.values(), key=lambda s: s.mtime, reverse=True)
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        sel_item = None
+        for s in order:
+            it = QtWidgets.QTreeWidgetItem([
+                s.key, str(s.n_frames),
+                time.strftime("%m-%d %H:%M:%S", time.localtime(s.mtime)),
+                "zip" if s.kind == "zip" else "folder",
+            ])
+            it.setData(0, Qt.UserRole, s.key)
+            it.setToolTip(0, s.path)
+            it.setTextAlignment(1, Qt.AlignRight)
+            self.tree.addTopLevelItem(it)
+            if s.key == self.current_key:
+                sel_item = it
+        for c in (1, 2, 3):
+            self.tree.resizeColumnToContents(c)
+        if sel_item is not None:
+            sel_item.setSelected(True)
+            f = sel_item.font(0)
+            f.setBold(True)
+            sel_item.setFont(0, f)
+        self.tree.blockSignals(False)
+
+        new_keys = set(srcs) - old_keys
+        if order:
+            newest = order[0].key
+            if self.current_key is None or self.current_key not in srcs:
+                self.open_scan(newest)
+            elif self.chk_newest.isChecked() and not self._first_sources and newest in new_keys:
+                self.open_scan(newest)
+        self._first_sources = False
+
+    def _tree_selected(self):
+        items = self.tree.selectedItems()
+        if items:
+            self.open_scan(items[0].data(0, Qt.UserRole))
+
+    def open_scan(self, key):
+        if key == self.current_key and self.scan is not None:
+            return
+        self.current_key = key
+        self.statusBar().showMessage(f"Loading {key} …")
+        self.sigRequest.emit(key)
+        for i in range(self.tree.topLevelItemCount()):
+            it = self.tree.topLevelItem(i)
+            f = it.font(0)
+            f.setBold(it.data(0, Qt.UserRole) == key)
+            it.setFont(0, f)
+
+    def _scan_loaded(self, scan):
+        if scan.key != self.current_key:
+            return
+        same = self.scan is not None and self.scan.key == scan.key
+        self.scan = scan
+        self.lbl_scan.setText(scan.key)
+        self.lbl_scan.setToolTip(scan.source.path)
+        nf = scan.n_frames
+        self.slider.blockSignals(True)
+        self.slider.setMaximum(nf - 1)
+        self.slider.blockSignals(False)
+        self.spin_ref.setMaximum(nf - 1)
+        self.frame_line.setBounds((0, nf - 1))
+        self._recompute(reset_levels=not same)
+        if not same:
+            self.frame = min(self.frame, nf - 1)
+            self.vb3.setYRange(-0.5, nf - 0.5, padding=0)
+        if self.chk_follow.isChecked():
+            self.set_frame(nf - 1)
+        else:
+            self.set_frame(min(self.frame, nf - 1), force=True)
+
+    # ------------------------------------------------------------------ processing
+    def _filled(self):
+        s = self.scan
+        c = self.filled_cache.get(s.key)
+        if c is not None and c[0] == s.n_frames:
+            return c[1]
+        if c is not None and c[0] < s.n_frames and c[1].shape[1] == s.I.shape[1]:
+            F = np.vstack([c[1], proc.fill_nan(s.I[c[0]:])])
+        else:
+            F = proc.fill_nan(s.I)
+        self.filled_cache = {s.key: (s.n_frames, F)}
+        return F
+
+    def _background(self, F):
+        s = self.scan
+        w = proc.window_points(s.q, self.spin_bgwin.value())
+        c = self.bg_cache.get(s.key)
+        if c is not None and c[0] == w and c[1].shape[0] == F.shape[0]:
+            return c[1]
+        if c is not None and c[0] == w and c[1].shape[0] < F.shape[0]:
+            bg = np.vstack([c[1], proc.snip(F[c[1].shape[0]:], w)])
+        else:
+            QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                bg = proc.snip(F, w)
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
+        self.bg_cache = {s.key: (w, bg)}
+        return bg
+
+    def _recompute(self, reset_levels=False):
+        if self.scan is None:
+            return
+        mode = self.cmb_mode.currentIndex()
+        F = self._filled()
+        need_bg = mode in (proc.BGSUB, proc.BGSUB_NORM) or self.chk_showbg.isChecked()
+        bg = self._background(F) if need_bg else None
+        P = F - bg if mode in (proc.BGSUB, proc.BGSUB_NORM) else F.copy()
+        BG = bg.copy() if (bg is not None and mode in (proc.RAW, proc.NORM)) else None
+        if mode in (proc.NORM, proc.BGSUB_NORM):
+            norm = np.nanmedian(F, axis=1)
+            norm[~(norm > 0)] = 1.0
+            P /= norm[:, None]
+            if BG is not None:
+                BG /= norm[:, None]
+        self.P, self.BG = P, BG
+        self.floor = proc.positive_floor(P)
+        label = {proc.RAW: "I", proc.NORM: "I / median", proc.BGSUB: "I − bg",
+                 proc.BGSUB_NORM: "(I − bg) / median"}[mode]
+        self._ylabel = label
+        self._update_heatmap(reset_levels)
+        self._show_frame()
+
+    def _y(self, arr):
+        if self.chk_log1d.isChecked():
+            return np.log10(np.clip(arr, self.floor, None))
+        return arr
+
+    # ------------------------------------------------------------------ heatmap
+    def _update_heatmap(self, reset_levels=False):
+        if self.P is None:
+            return
+        q = self.scan.q
+        H = self.P
+        if self.chk_loghm.isChecked():
+            H = np.log10(np.clip(H, self.floor, None))
+        H = H.astype(np.float32)
+        dq = (q[-1] - q[0]) / (len(q) - 1)
+        if np.ptp(np.diff(q)) > 1e-3 * dq:  # non-uniform grid: resample for display
+            qu = np.linspace(q[0], q[-1], len(q))
+            H = np.array([np.interp(qu, q, r) for r in H], dtype=np.float32)
+        key = (self.scan.key, self.cmb_mode.currentIndex(), self.chk_loghm.isChecked())
+        if reset_levels or key != self._levels_key:
+            finite = H[np.isfinite(H)]
+            lv = np.percentile(finite, [1, 99.7]) if finite.size else (0, 1)
+            self.img.setImage(H, autoLevels=False, levels=lv)
+            self.hist.setLevels(*lv)
+            self._levels_key = key
+        else:
+            self.img.setImage(H, autoLevels=False)
+        self.img.setRect(QtCore.QRectF(q[0] - dq / 2, -0.5, q[-1] - q[0] + dq, H.shape[0]))
+        self._draw_phases()
+
+    # ------------------------------------------------------------------ frames
+    def set_frame(self, f, force=False):
+        if self.scan is None:
+            return
+        f = int(max(0, min(int(f), self.scan.n_frames - 1)))
+        if f == self.frame and not force and self.slider.value() == f:
+            return
+        self.frame = f
+        if self.slider.value() != f:
+            self.slider.blockSignals(True)
+            self.slider.setValue(f)
+            self.slider.blockSignals(False)
+        self._updating_line = True
+        self.frame_line.setValue(f)
+        self._updating_line = False
+        self._show_frame()
+
+    def step(self, d):
+        self.set_frame(self.frame + d)
+
+    def _toggle_play(self, on):
+        self.btn_play.setText("Pause" if on else "Play")
+        if on:
+            self.play_timer.start(int(1000 / self.spin_fps.value()))
+        else:
+            self.play_timer.stop()
+
+    def _play_tick(self):
+        if self.scan is None:
+            return
+        nf = self.scan.n_frames
+        self.set_frame((self.frame + 1) % nf)
+
+    def _frame_line_moved(self):
+        if not self._updating_line:
+            self.set_frame(round(self.frame_line.value()))
+
+    def _show_frame(self):
+        if self.P is None:
+            return
+        s, f = self.scan, self.frame
+        q = s.q
+        self.curve.setData(q, self._y(self.P[f]))
+        if self.chk_ref.isChecked():
+            r = min(self.spin_ref.value(), s.n_frames - 1)
+            self.curve_ref.setData(q, self._y(self.P[r]))
+        else:
+            self.curve_ref.setData([], [])
+        if self.BG is not None and self.chk_showbg.isChecked():
+            self.curve_bg.setData(q, self._y(self.BG[f]))
+        else:
+            self.curve_bg.setData([], [])
+        lab = ("log₁₀ " if self.chk_log1d.isChecked() else "") + getattr(self, "_ylabel", "I")
+        self.p1.setLabel("left", lab)
+        tot = np.nansum(s.I[f])
+        self.lbl_frame.setText(f"frame {f:4d}/{s.n_frames - 1}  #{s.frame_idx[f]:04d}")
+        self.lbl_frame.setToolTip(f"ΣI = {tot:.4g}")
+        self._auto_y()
+
+    def _auto_y(self):
+        if self.P is None or not self.chk_autoy.isChecked():
+            return
+        q = self.scan.q
+        x0, x1 = self.vb1.viewRange()[0]
+        m = (q >= x0) & (q <= x1)
+        if m.sum() < 2:
+            return
+        ys = [self._y(self.P[self.frame][m])]
+        if self.chk_ref.isChecked():
+            ys.append(self._y(self.P[min(self.spin_ref.value(), self.scan.n_frames - 1)][m]))
+        if self.BG is not None and self.chk_showbg.isChecked():
+            ys.append(self._y(self.BG[self.frame][m]))
+        y = np.concatenate(ys)
+        y = y[np.isfinite(y)]
+        if y.size == 0:
+            return
+        lo, hi = float(y.min()), float(y.max())
+        if hi <= lo:
+            hi = lo + (abs(lo) * 0.1 or 1.0)
+        self.vb1.setYRange(lo, hi, padding=0.04)
+
+    # ------------------------------------------------------------------ phases
+    def _load_phases(self):
+        try:
+            self.phases = ph.load_phases(self.phases_path, qmax=25.0)
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(self, "Phases", f"Could not read {self.phases_path}:\n{e}")
+            return
+        state = {n: c.isChecked() for n, c in self.phase_checks.items()} or getattr(self, "_phase_state", {})
+        while self.phase_layout.count():
+            w = self.phase_layout.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        self.phase_checks = {}
+        for i, p in enumerate(self.phases):
+            cb = QtWidgets.QCheckBox(p.name)
+            cb.setChecked(state.get(p.name, p.enabled))
+            cb.setStyleSheet(f"QCheckBox {{ color: {p.color}; font-weight: 600; }}")
+            cb.setToolTip(p.description)
+            cb.toggled.connect(lambda *_: self._draw_phases())
+            self.phase_layout.addWidget(cb, i // 2, i % 2)
+            self.phase_checks[p.name] = cb
+        self._draw_phases()
+
+    def _enabled_phases(self):
+        return [p for p in self.phases if self.phase_checks.get(p.name) and self.phase_checks[p.name].isChecked()]
+
+    def _draw_phases(self):
+        for plot, item in self.phase_items:
+            plot.removeItem(item)
+        self.phase_items = []
+        on = self._enabled_phases()
+        minI = self.spin_minI.value()
+        nf = self.scan.n_frames if self.scan is not None else 1
+        ticks = []
+        for row, p in enumerate(on):
+            col = QtGui.QColor(p.color)
+            q, rel = p.q, p.rel
+            if len(q) == 0:
+                continue
+            strong = rel >= minI
+            # main pattern: dashed full-height lines (y updated with the view)
+            c = QtGui.QColor(col)
+            c.setAlpha(170)
+            it = pg.PlotDataItem(*pairs(q[strong], 0, 1), connect="pairs",
+                                 pen=pg.mkPen(c, width=1, style=Qt.DashLine))
+            it.setZValue(-5)
+            self.p1.addItem(it, ignoreBounds=True)
+            self.phase_items.append((self.p1, it))
+            # stick strip: one row per phase, height ∝ intensity
+            keep = rel >= min(minI, 1.0)
+            st = pg.PlotDataItem(*pairs(q[keep], row, row + 0.9 * rel[keep] / 100.0), connect="pairs",
+                                 pen=pg.mkPen(col, width=2))
+            self.p2.addItem(st)
+            self.phase_items.append((self.p2, st))
+            ticks.append((row + 0.4, p.name))
+            # heatmap
+            if self.chk_hmlines.isChecked():
+                c2 = QtGui.QColor(col)
+                c2.setAlpha(200)
+                hstrong = rel >= max(minI, HEATMAP_MIN_I)
+                hm = pg.PlotDataItem(*pairs(q[hstrong], -0.5, nf - 0.5), connect="pairs",
+                                     pen=pg.mkPen(c2, width=1, style=Qt.DashLine))
+                hm.setZValue(5)
+                self.p3.addItem(hm, ignoreBounds=True)
+                self.phase_items.append((self.p3, hm))
+        self.p2.getAxis("left").setTicks([ticks, []])
+        self.p2.setYRange(0, max(1, len(on)), padding=0.02)
+        self._update_phase_line_y()
+
+    def _update_phase_line_y(self):
+        y0, y1 = self.vb1.viewRange()[1]
+        for plot, it in self.phase_items:
+            if plot is self.p1:
+                x, _ = it.getData()
+                if x is None or len(x) == 0:
+                    continue
+                it.setData(x, np.tile([y0, y1], len(x) // 2))
+
+    def _nearest_reflection(self, qv, tol):
+        best = None
+        for p in self._enabled_phases():
+            for r in p.reflections:
+                d = abs(r.q - qv)
+                if d < tol and r.rel >= min(self.spin_minI.value(), 1.0) and (best is None or d < best[0]):
+                    best = (d, p, r)
+        return best
+
+    # ------------------------------------------------------------------ mouse
+    def _hover_main(self, pos):
+        if self.scan is None:
+            return
+        for vb, plot in ((self.vb1, self.p1), (self.p2.getViewBox(), self.p2)):
+            if vb.sceneBoundingRect().contains(pos):
+                pt = vb.mapSceneToView(pos)
+                qv = pt.x()
+                xr = vb.viewRange()[0]
+                tol = 6 * (xr[1] - xr[0]) / max(vb.width(), 1)
+                i = int(np.clip(np.searchsorted(self.scan.q, qv), 0, len(self.scan.q) - 1))
+                txt = f"q = {qv:.4f} Å⁻¹   d = {2 * np.pi / qv if qv > 0 else np.inf:.4f} Å   " \
+                      f"I = {self.P[self.frame][i]:.4g}" if self.P is not None else ""
+                hit = self._nearest_reflection(qv, tol)
+                if hit:
+                    _, p, r = hit
+                    txt += f"   ▸ {p.name} ({r.hkl})  q = {r.q:.4f}  d = {r.d:.4f} Å  I_rel = {r.rel:.0f}"
+                self.status_cursor.setText(txt)
+                return
+
+    def _hover_heat(self, pos):
+        if self.scan is None or not self.vb3.sceneBoundingRect().contains(pos):
+            return
+        pt = self.vb3.mapSceneToView(pos)
+        f = int(round(pt.y()))
+        if 0 <= f < self.scan.n_frames:
+            qv = pt.x()
+            i = int(np.clip(np.searchsorted(self.scan.q, qv), 0, len(self.scan.q) - 1))
+            self.status_cursor.setText(f"frame {f}   q = {qv:.4f} Å⁻¹   value = {self.P[f][i]:.4g}   (click to select frame)")
+
+    def _click_heat(self, ev):
+        if self.scan is None or ev.button() != Qt.LeftButton:
+            return
+        pos = ev.scenePos()
+        if not self.vb3.sceneBoundingRect().contains(pos):
+            return
+        if ev.double():
+            self.vb3.setYRange(-0.5, self.scan.n_frames - 0.5, padding=0)
+            self._reset_x()
+            return
+        self.set_frame(round(self.vb3.mapSceneToView(pos).y()))
+
+    def _click_main(self, ev):
+        if ev.double() and self.scan is not None and self.vb1.sceneBoundingRect().contains(ev.scenePos()):
+            self._reset_x()
+
+    def _reset_x(self):
+        q = self.scan.q
+        self.vb1.setXRange(q[0], q[-1], padding=0.01)

@@ -1,0 +1,79 @@
+"""Headless smoke test of the GUI.
+
+    python tools/smoke_test.py FOLDER_OR_ZIP [OUT_DIR]
+
+Opens the viewer off-screen on FOLDER (depth 0), waits for the newest scan to
+load, steps through frames in every intensity mode and checks that the curve
+always stays inside the visible y-range. Saves screenshots to OUT_DIR.
+"""
+import os
+import sys
+import tempfile
+import time
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if os.name == "nt":
+    os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import numpy as np  # noqa: E402
+from PySide6 import QtCore, QtWidgets  # noqa: E402
+
+from xrdlive.gui import MainWindow  # noqa: E402
+
+
+def wait(app, cond, timeout=60):
+    t = time.time()
+    while not cond():
+        app.processEvents()
+        time.sleep(0.02)
+        if time.time() - t > timeout:
+            raise TimeoutError
+    app.processEvents()
+
+
+def main():
+    folder = sys.argv[1]
+    out = sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp()
+    os.makedirs(out, exist_ok=True)
+    app = QtWidgets.QApplication(sys.argv)
+    ini = os.path.join(tempfile.mkdtemp(), "s.ini")
+    w = MainWindow(folder, 1.0, 0, settings=QtCore.QSettings(ini, QtCore.QSettings.IniFormat))
+    w.resize(1800, 1000)
+    w.show()
+    wait(app, lambda: w.scan is not None)
+    print("scans found:", len(w.sources), "opened:", w.scan.key, w.scan.I.shape)
+
+    w.vb1.setXRange(4.2, 5.0, padding=0)  # around Pt/Ir 220
+    bad = 0
+    for mode in range(4):
+        w.cmb_mode.setCurrentIndex(mode)
+        app.processEvents()
+        t = time.time()
+        for f in range(w.scan.n_frames):
+            w.set_frame(f)
+            x, y = w.curve.getData()
+            m = (x >= 4.2) & (x <= 5.0)
+            y0, y1 = w.vb1.viewRange()[1]
+            if np.nanmin(y[m]) < y0 - 1e-9 or np.nanmax(y[m]) > y1 + 1e-9:
+                bad += 1
+        dt = (time.time() - t) / w.scan.n_frames
+        print(f"mode {mode}: {dt * 1000:.1f} ms/frame")
+        w.set_frame(75)
+        app.processEvents()
+        w.grab().save(os.path.join(out, f"mode{mode}_frame75.png"))
+    print("frames with curve outside y-window:", bad)
+    for name in ("α-Ti", "TiO2 rutile", "Graphite-2H"):
+        w.phase_checks[name].setChecked(True)
+    w.cmb_mode.setCurrentIndex(3)
+    w.vb1.setXRange(1.0, 8.0, padding=0)
+    w.set_frame(75)
+    app.processEvents()
+    w.grab().save(os.path.join(out, "phases_bgsubnorm_frame75.png"))
+    print("screenshots in", out)
+    w.close()
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,5 @@
+@echo off
+rem Start the live XRD viewer. Usage: run_viewer.bat [FOLDER] [--poll S] [--depth N] [--phases FILE]
+cd /d "%~dp0"
+if not exist .venv\Scripts\python.exe (echo Run install.bat first. & pause & exit /b 1)
+.venv\Scripts\python.exe -m xrdlive %*
