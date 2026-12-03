@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.4.1** (2026-12-03)
+Version covered: **0.5.0** (2026-12-03)
 
 ---
 
@@ -89,7 +89,10 @@ the visible q window are shown. Overlapping labels are hidden, the stronger refl
 across all phases, ≥ 12 px apart; strip: per phase row), so zooming in reveals more. When reflections
 of one phase coincide (e.g. cubic 333/511), the label is the representative index.
 Default phases: Pt, Ir, IrO₂ (rutile) on; IrO₂ hollandite, α-Ti, β-Ti, TiO₂ rutile, TiO₂ anatase,
-δ-TiH₂, graphite-2H, diamond, turbostratic C off.
+δ-TiH₂, graphite-2H, diamond, turbostratic C, and the polymers Kapton (PI), PEEK, PTFE, Nafion (PFSA),
+PVDF (α), PE, PP (iPP α) off. Polymer lines are guides: positions from literature cells (Kapton,
+Nafion: approximate band positions incl. amorphous halos labelled `halo`), intensities typical, except
+PE (computed from the Bunn structure, C only). Of the polymers only PE can be fitted (it has a structure).
 IrO₂ hollandite is K₀.₂₅IrO₂ in a tetragonal I4/m approximation of its slightly monoclinic cell, with
 generic hollandite atom positions: its positions are approximate to ≈0.3 % in d, its intensities more so.
 

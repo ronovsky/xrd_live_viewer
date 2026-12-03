@@ -4,6 +4,34 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-03 — v0.5.0: polymer reference phases
+
+**Request.** Add Kapton, PEEK, PTFE and some other polymers.
+
+**Added** (all off by default):
+
+| Phase | Source of positions | Main lines, d (Å) / q (Å⁻¹) | Confidence |
+|---|---|---|---|
+| Kapton (PI), PMDA-ODA | (00l) of the chain repeat c ≈ 32 Å (Kazaryan orthorhombic model a 6.31, b 3.97 Å), plus two amorphous halos | 16.0 / 0.39 (002), 5.33 / 1.18 (006), halos 4.8 / 1.31 and 3.55 / 1.77 | **approximate**: I found no Kapton WAXS peak list; check against an empty-cell (Kapton-only) frame and edit `phases.json` |
+| PEEK | Pbcn, a 7.78, b 5.92, c 10.0 Å (middle of the literature ranges a 7.75–7.80, b 5.86–5.94, c 9.86–10.06) | 110 4.71 / 1.33, 111 4.26, 200 3.89, 211 3.09 | good positions, typical intensities |
+| PTFE | phase IV (19–30 °C), hexagonal a 5.66, c 19.5 Å | 100 4.90 / 1.28 (dominant), weak 110, 200, 107, 108, 210 | good; below 19 °C phase II, 100 at ≈ 4.87 Å |
+| Nafion (PFSA) | PTFE-like 100 on an amorphous halo, second halo | 4.95 / 1.27, halo 5.6 / 1.12, halo 2.3 / 2.73 | approximate; shifts with hydration; ionomer peak below the q range |
+| PVDF (α) | P2/c, a 4.96, b 9.64, c 4.62 Å | 100 5.01, 020 4.82, 110 4.44, 021 3.35 | good positions, typical intensities |
+| PE | Pnam, a 7.40, b 4.93, c 2.54 Å, Bunn C positions (H ignored, B = 3 Å²) | 110 4.10 / 1.53, 200 3.70 (I ≈ 36 % of 110, computed) | good; **fittable** (space group + asym given) |
+| PP (iPP α) | P2₁/c, a 6.65, b 20.96, c 6.50 Å, β 99.3° | 110 6.27, 040 5.23, 130 4.78, 111 4.18, −131 4.05 | good positions, typical intensities |
+
+**Decisions.**
+* Except PE, the polymers are *sticks* phases (explicit d, I, hkl). Polymer helices need many atoms, and the
+  peaks are broad, semicrystalline and texture-prone, so a computed |F|² would not be more trustworthy than
+  typical observed intensities. As sticks phases they are not in the fit list.
+* Amorphous halos are given as sticks labelled `halo`, so a broad hump can be recognised.
+* `rietx` accepts `P n a m` (tested with `make_structure`).
+* Note for the open question on unidentified peaks: Nafion's second halo (q ≈ 2.73) is broad. The sharp peak
+  at q ≈ 2.72 in 0178 is therefore probably not Nafion.
+
+**Tests.** New `test_polymers`: PE 110 strongest at 4.10 Å, 200 at 20–50 %, Pnam absences; PTFE 100 at
+4.90 Å; all seven present. 16 tests pass.
+
 ## 2026-12-03 — v0.4.1: install_refine.bat picks Python 3.11–3.14
 
 **Problem (beamline PC, Python 3.15).** `install_refine.bat` failed building gemmi from source: CMake

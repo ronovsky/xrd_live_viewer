@@ -41,6 +41,17 @@ def test_rutile_strongest():
     assert max(r.values(), key=lambda x: x.rel).hkl == "110"
 
 
+def test_polymers():
+    pe = _refl("PE")
+    top = sorted(pe.values(), key=lambda x: -x.rel)
+    assert top[0].hkl == "110" and abs(top[0].d - 4.10) < 0.02    # PE 110 at 4.10 Å
+    assert top[1].hkl == "200" and 20 < top[1].rel < 50           # 200 ≈ 30 % of 110
+    assert "100" not in pe and "010" not in pe                    # Pnam absences
+    assert abs(_refl("PTFE")["100"].d - 4.90) < 1e-6
+    names = {p.name for p in ph.load_phases()}
+    assert {"Kapton (PI)", "PEEK", "PTFE", "Nafion (PFSA)", "PVDF (α)", "PE", "PP (iPP α)"} <= names
+
+
 def test_hollandite_iro2():
     r = _refl("IrO2 hollandite")
     top = [x.hkl for x in sorted(r.values(), key=lambda x: -x.rel)[:2]]

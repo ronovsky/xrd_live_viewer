@@ -174,6 +174,85 @@
                  {"d": 2.1, "I": 35, "hkl": "10"},
                  {"d": 1.76, "I": 6, "hkl": "004"},
                  {"d": 1.21, "I": 15, "hkl": "11"}]
+    },
+    {
+      "name": "Kapton (PI)",
+      "color": "#c87f0a",
+      "enabled": false,
+      "description": "Kapton HN, PMDA-ODA polyimide (windows, tape). Weakly ordered: chain-repeat (00l) orders from c ≈ 32 Å (orthorhombic model a 6.31, b 3.97, c 32.0 Å, Kazaryan et al.) and broad halos. APPROXIMATE: check against a Kapton-only (empty cell) frame.",
+      "sticks": [{"d": 16.0, "I": 60, "hkl": "002"},
+                 {"d": 8.0, "I": 10, "hkl": "004"},
+                 {"d": 5.33, "I": 30, "hkl": "006"},
+                 {"d": 4.8, "I": 100, "hkl": "halo"},
+                 {"d": 3.55, "I": 50, "hkl": "halo"}]
+    },
+    {
+      "name": "PEEK",
+      "color": "#7a5230",
+      "enabled": false,
+      "description": "Poly(ether ether ketone), semicrystalline; orthorhombic Pbcn, a 7.78, b 5.92, c 10.0 Å (literature range a 7.75–7.80, b 5.86–5.94, c 9.86–10.06 Å). Intensities: typical isotropic powder pattern; peaks broad, on an amorphous halo near d ≈ 4.6 Å.",
+      "sticks": [{"d": 4.71, "I": 100, "hkl": "110"},
+                 {"d": 4.26, "I": 45, "hkl": "111"},
+                 {"d": 3.89, "I": 55, "hkl": "200"},
+                 {"d": 3.09, "I": 20, "hkl": "211"},
+                 {"d": 2.96, "I": 5, "hkl": "020"}]
+    },
+    {
+      "name": "PTFE",
+      "color": "#d63384",
+      "enabled": false,
+      "description": "Polytetrafluoroethylene (gaskets, GDL/PTL hydrophobic treatment). Phase IV (19–30 °C), hexagonal a 5.66, c 19.5 Å (15/7 helix); below 19 °C phase II (a ≈ 5.59 Å, 100 at d ≈ 4.87 Å). PFA/FEP give nearly the same main peak. Weak-line intensities approximate.",
+      "sticks": [{"d": 4.9, "I": 100, "hkl": "100"},
+                 {"d": 2.83, "I": 4, "hkl": "110"},
+                 {"d": 2.45, "I": 3, "hkl": "200"},
+                 {"d": 2.42, "I": 4, "hkl": "107"},
+                 {"d": 2.18, "I": 2, "hkl": "108"},
+                 {"d": 1.85, "I": 3, "hkl": "210"}]
+    },
+    {
+      "name": "Nafion (PFSA)",
+      "color": "#e0218a",
+      "enabled": false,
+      "description": "Perfluorosulfonic-acid ionomer (membrane, catalyst-layer binder). PTFE-like crystalline 100 on a broad amorphous halo, and a second broad halo. The ionomer peak (d ≈ 30–50 Å) is below the q range. Band positions approximate; shift with hydration.",
+      "sticks": [{"d": 5.6, "I": 80, "hkl": "halo"},
+                 {"d": 4.95, "I": 100, "hkl": "100"},
+                 {"d": 2.3, "I": 15, "hkl": "halo"}]
+    },
+    {
+      "name": "PVDF (α)",
+      "color": "#8f6bb3",
+      "enabled": false,
+      "description": "Poly(vinylidene fluoride), α phase (binder); monoclinic P2/c a 4.96, b 9.64, c 4.62 Å, β 90°. β phase instead: single strong 110/200 at d ≈ 4.4 Å. Intensities approximate.",
+      "sticks": [{"d": 5.01, "I": 40, "hkl": "100"},
+                 {"d": 4.82, "I": 60, "hkl": "020"},
+                 {"d": 4.44, "I": 100, "hkl": "110"},
+                 {"d": 3.35, "I": 30, "hkl": "021"},
+                 {"d": 2.71, "I": 8, "hkl": "130"}]
+    },
+    {
+      "name": "PE",
+      "color": "#4d4d4d",
+      "enabled": false,
+      "description": "Polyethylene, orthorhombic Pnam a 7.40, b 4.93, c 2.54 Å (Bunn); C only (H ignored), large B for a semicrystalline polymer.",
+      "cell": [7.4, 4.93, 2.54, 90, 90, 90],
+      "centering": "P",
+      "atoms": [["C", 0.038, 0.065, 0.25, 1, 3.0],
+                ["C", -0.038, -0.065, 0.75, 1, 3.0],
+                ["C", 0.538, 0.435, 0.75, 1, 3.0],
+                ["C", 0.462, 0.565, 0.25, 1, 3.0]],
+      "space_group": "P n a m",
+      "asym": [["C", 0.038, 0.065, 0.25, 1, 3.0]]
+    },
+    {
+      "name": "PP (iPP α)",
+      "color": "#9a9a3a",
+      "enabled": false,
+      "description": "Isotactic polypropylene, α form; monoclinic P2₁/c a 6.65, b 20.96, c 6.50 Å, β 99.3°. Intensities: typical isotropic powder pattern.",
+      "sticks": [{"d": 6.27, "I": 100, "hkl": "110"},
+                 {"d": 5.23, "I": 70, "hkl": "040"},
+                 {"d": 4.78, "I": 50, "hkl": "130"},
+                 {"d": 4.18, "I": 40, "hkl": "111"},
+                 {"d": 4.05, "I": 45, "hkl": "-131"}]
     }
   ]
 }
