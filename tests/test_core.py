@@ -175,6 +175,25 @@ def test_profile_selection_rules():
     assert p.is_default and "distance" in why
 
 
+def test_manual_profile_and_widths(tmp_path=None):
+    import tempfile
+    from xrdlive import refine
+    meta = {"poni.wavelength": "1.5498e-11", "mask_file": "fabio:///data/maskA.edf", "poni.dist": "0.725"}
+    d = tmp_path or tempfile.mkdtemp()
+    p = _prof("cal_maskB", "2026-12-01T08:00:00", mask="/x/maskB.edf")
+    path = os.path.join(str(d), "cal_maskB.json")
+    p.save(path)
+    pr, note, why = refine.profile_for(meta, 0.0, path, [])
+    assert pr.name == "cal_maskB" and why and why[0].startswith("mask") and "DOES NOT MATCH" in note
+    pr, note, why = refine.profile_for(dict(meta, mask_file="/y/maskB.edf"), 0.0, path, [])
+    assert not why and "DOES NOT MATCH" not in note
+    # TCHZ FWHM: pure Gaussian W only -> sqrt(W) degrees at any angle; pure X -> X/cosθ
+    assert abs(refine.fwhm_deg({"w": 1e-4}, 10.0) - 1e-2) < 1e-9
+    assert abs(refine.fwhm_deg({"x": 0.01}, 20.0) - 0.01 / np.cos(np.radians(10))) < 1e-9
+    assert "Pt" in refine.refinable_phases() and "C turbostratic" not in refine.refinable_phases()
+    assert refine.rx is None  # importing refine must not import rietx (viewer start-up)
+
+
 def test_header_styles_wavelength():
     _, m1 = scanio.parse_xy_bytes(b"# poni.wavelength = 1.5498e-11\n# poni.dist = 0.725\n1 2\n2 3\n")
     _, m2 = scanio.parse_xy_bytes(b'# {\n#  "dist": 0.725,\n#  "wavelength": 1.5498e-11\n# }\n1 2\n2 3\n')

@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.3.0** (2026-12-03)
+Version covered: **0.4.0** (2026-12-03)
 
 ---
 
@@ -126,17 +126,19 @@ stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
 
 * No reading of raw detector images or HDF5/NeXus integration results.
 * No re-integration, no calibration.
-* No fitting in the GUI yet; command-line Le Bail only (see §6).
+* Fitting is one frame at a time (GUI *Fit frame* or command line); no sequential whole-scan fits yet (see §6).
 * (Clarified) Data arrive both as loose `.xye` and as `.zip`; both are first-class inputs (§2, B2).
 * No editing of phases inside the GUI (edit `phases.json`, press *Reload*).
 
-## 6. Phase estimation (Le Bail) with rietx: command line, 0.3.0
+## 6. Phase estimation (Le Bail) with rietx
 
-Module `xrdlive/refine.py`, command `python -m xrdlive.refine …`. Not yet in the GUI.
+Module `xrdlive/refine.py` (command line `python -m xrdlive.refine …`, since 0.3.0) and the
+*Refinement (rietx)* tab of the viewer (`xrdlive/refine_panel.py`, since 0.4.0, R8–R11).
 
 **R1 — Optional dependency.** Engine: **rietx** (rietx.org, MIT), installed with
 `install_refine.bat` into a separate `.venv-refine` (needs Python ≥ 3.11). The viewer never imports
-rietx and works without it. `refine.py` imports it lazily and fails with an explanation if missing.
+rietx and works without it. `refine.py` imports it lazily (only when a fit or calibration runs) and
+fails with an explanation if missing.
 
 **R2 — Data hand-over.** rietx reads only 2θ/TOF axes, so patterns are passed in memory as
 2θ = 2·asin(qλ/4π), with λ from the header. Our files are never given to rietx's file reader.
@@ -178,15 +180,48 @@ a = 5.41166 ± 0.00014 Å (certified 5.41165), reliable.
 **R7 — Phases** come from `phases.json` (`space_group` + `asym`, the asymmetric unit). Sticks-only
 phases (turbostratic C) cannot be refined.
 
-Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xraylib); GUI "Refine frame"
-(overlay calc/difference) and "Refine scan" (sequential, warm-started, in a worker thread, with
-per-phase traces vs frame next to the heatmap).
+**R8 — Engine process (GUI).** The viewer runs every calibration and fit as a separate process,
+`<engine> -m xrdlive.refine job`, with the job as JSON on stdin and the result as one
+`XRDLIVE_RESULT {json}` line on stdout. Engine = this Python if it has rietx, else the repository's
+`.venv-refine`. Without an engine the tab still shows profiles and the match flag; *Calibrate* and *Fit
+frame* are disabled with the reason. One job at a time; a job is killed after 300 s. The GUI never
+waits for a job.
+
+**R9 — Choosing the calibration (GUI).** *Use*: *Automatic* (rule R4, re-evaluated for every frame)
+or any calibration in the profile folder (default `instrument_profiles/` in the repository; set per
+experiment), the built-in default, or a profile `.json` chosen from elsewhere. *Calibrate from standard
+file…* takes an integrated standard (`.xye`, standard chosen next to it: CeO₂/LaB₆/Si). If that file was
+already calibrated, the user chooses between reusing it and calibrating again. Otherwise it is
+calibrated (R3), saved with a PNG of the fit into the profile folder, and selected. A calibration
+chosen by hand is used **even if it does not match** the scan; this is flagged (R10).
+
+**R10 — Match flag.** The calibration in use is compared with the current frame's header: mask
+file name (the frame's own mask), wavelength (±0.02 %) and detector distance (±2 mm). The frame bar
+shows `instrument: ✔ CeO2 matches` (green) or `instrument: ⚠ CeO2 mask/setup ≠ scan` (red, details in
+the tooltip). The tab states that the standard and the scans should be integrated with the same mask
+(and λ, distance), and that otherwise widths and sizes are only approximate. Fit results repeat the
+mismatch.
+
+**R11 — Instrument parameters and fit (GUI).** The tab prints the calibration in use: name,
+standard, source file, profile file, λ/energy, distance, mask, measurement time, q range, Rwp,
+U V W X Y and zero, and the instrumental FWHM (Å⁻¹) at q = 2, 5, 10 Å⁻¹ (TCHZ:
+Γ_G² = U tan²θ + V tanθ + W, Γ_L = X/cosθ + Y tanθ, Thompson–Cox–Hastings sum).
+*Fit frame* runs R5/R6 on the current frame's raw intensities with: phases ticked in the fit list
+(the reference phases that have a structure, i.e. all except sticks-only ones; *= shown phases*
+copies the reference-line toggles), q range (*= view* copies the visible window), median filter and
+the size option. The result lists Rwp, per phase a, c (± esd) and size, UNRELIABLE flags in red,
+and rietx warnings. The calculated pattern (red) and the fitted background (green, dashed) are drawn
+over the pattern while that frame is shown in Raw or Normalized mode.
+
+Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xraylib); "Fit scan"
+(sequential, warm-started, with per-phase traces vs frame next to the heatmap).
 
 ## 7. Acceptance checks
 
 | Check | Command |
 |---|---|
-| Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4) | `python tests/test_core.py` or `python -m pytest -q` |
+| Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM) | `python tests/test_core.py` or `python -m pytest -q` |
 | Calibration and Le Bail (R3, R5, R6), with rietx | `.venv-refine\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
+| Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |

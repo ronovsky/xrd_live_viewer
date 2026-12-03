@@ -54,13 +54,27 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Integration mask | shown next to the scan name and in the *Mask* column; turns red if a scan mixes masks |
 | Colour scale | drag the levels in the histogram to the right of the heatmap |
 
-## Phase fitting with rietx (optional, command line)
+## Phase fitting with rietx (optional)
 
 Needs Python 3.11 or newer. Install once, into a separate `.venv-refine`:
 
 ```powershell
 .\install_refine.bat
 ```
+
+### In the viewer: the *Refinement (rietx)* tab
+
+The tab sits next to *Data & display*. The viewer runs rietx from `.venv-refine` in the background.
+
+| What | How |
+|---|---|
+| Calibrate on CeO₂ | *Calibrate from standard file…*, then choose the integrated CeO₂ `.xye`. The result is saved in the *Profiles* folder (set one per experiment) and used. |
+| Use a given CeO₂ calibration | *Use*: choose it from the list. *Automatic* takes the one matching the scan's mask, wavelength and distance. |
+| Check the mask | The frame bar shows `instrument: ✔ CeO2 matches` or, in red, `⚠ CeO2 mask/setup ≠ scan`. The CeO₂ and the scans should be integrated with the same mask; otherwise widths and sizes are approximate. |
+| Instrument parameters | Printed in the tab: λ, distance, mask, U V W X Y, zero, Rwp, instrumental FWHM. |
+| Fit a frame | Tick the phases (*= shown phases* copies the reference-line toggles), set the q range (*= view* takes the zoomed window), then *Fit frame*. Results in red are UNRELIABLE. The fit (red) and its background (green) are drawn over the pattern. |
+
+### Command line
 
 **1. Calibrate the instrument** from an integrated CeO₂ pattern of this experiment. Its header
 provides the energy, mask and distance. Do this again whenever the setup changes.
@@ -103,6 +117,10 @@ git pull
 
 ```powershell
 .venv\Scripts\python tools\live_test.py "C:\path\to\scan.zip"
+```
+
+```powershell
+.venv\Scripts\python tools\refine_gui_test.py "C:\path\to\scan.zip" "C:\path\to\CeO2.xye" 80
 ```
 
 `tools/simulate_live.py SCAN.zip OUT_DIR` writes frames into `OUT_DIR` one by one,

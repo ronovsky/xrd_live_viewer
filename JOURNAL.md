@@ -4,6 +4,61 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-03 — v0.4.0: Refinement tab in the viewer (calibration choice, mask flag, Le Bail fit)
+
+**User requests.**
+1. Flag in the GUI that the masks of the CeO₂ and of the scans should match: data are sometimes
+   integrated with different masks.
+2. Since they won't always match, let the user choose the CeO₂ file whose parameters are used.
+3. Show the instrumental parameters in the GUI.
+4. Choose the fit phases from the reference phases.
+
+**Design.**
+* **Separate engine process** (`python -m xrdlive.refine job`, JSON on stdin, one tagged result line
+  on stdout), started with QProcess.
+  * The beamline viewer runs on Python 3.15, possibly without rietx wheels, while `.venv-refine` has
+    rietx. A subprocess works for both cases, never blocks or crashes the GUI, and adds no threads.
+  * Cost: about 1–2 s of rietx import per job. Fits take 2.5–3 s in total, calibration 3–4 s.
+  * `refine.py` now imports rietx lazily: the viewer imports it only for profile reading and
+    matching (tested: `refine.rx is None` after import).
+* **Choice of calibration.**
+  * *Automatic* (rule R4) is the default and is re-evaluated per frame.
+  * A calibration chosen by hand is used even when it does not match, because that is the requested
+    workaround. It is flagged in red in the frame bar and in the tab, and the mismatch is repeated in
+    the fit result.
+  * *Calibrate from standard file…* calibrates a CeO₂ `.xye` (or reuses an existing calibration of the
+    same file, after asking) and saves it with a PNG of the fit. A `.json` profile can also be chosen.
+* **The flag compares the current frame's own mask**, not only the first frame's, since a scan can mix
+  masks (B13).
+* **Instrumental FWHM** is printed at q = 2, 5, 10 Å⁻¹. The TCHZ convention was checked in rietx's
+  `model/profiles/caglioti.py` (Γ_G² = U tan²θ + V tanθ + W, Γ_L = X/cosθ + Y tanθ).
+  * With the MA7305 CeO₂: 0.0138, 0.0189 and 0.0238 Å⁻¹.
+  * Caveat: Y < 0 makes Γ_L turn negative above 2θ ≈ 32°, outside our q range (2θ ≤ 27°).
+* **Fit list** = reference phases that have a structure (all except turbostratic C).
+  * Separate from the display toggles, so lines can be shown for orientation without fitting them.
+  * *= shown phases* copies the display toggles.
+  * The fit uses the frame's raw intensities.
+* **Overlay** only on the fitted frame and only in Raw/Normalized modes. A fit to raw data cannot be
+  drawn honestly over a SNIP-subtracted curve.
+
+**Bug found by the new test.** The job context (`phases` = list of names) overwrote the result's
+per-phase dict; it was renamed to `phase_names`.
+
+**Tests.**
+* `tools/refine_gui_test.py` (new, off-screen) passes on 0181 frame 80 and 0163 frame 60. It checks:
+  * automatic default;
+  * calibration job (Rwp 0.0997) and parameter display;
+  * green flag on a matching mask;
+  * red flag and fit annotation with a hand-chosen profile whose mask differs;
+  * fit list excludes sticks-only phases;
+  * fit + overlay, overlay hidden on other frames;
+  * no Qt threading warnings.
+* Unit tests: 15 pass in `.venv` and in `.venv-refine` (new test: manual profile/mismatch, FWHM
+  limits, lazy import).
+* Smoke and live tests pass.
+* The fits of these frames are still flagged UNRELIABLE (Ir at the 2 nm floor), as in v0.3.0. This
+  is the data, not the GUI.
+
 ## 2026-12-03 — v0.3.0: rietx Le Bail prototype, per-experiment instrument profiles
 
 **User requirements.** Instrumental parameters must be derived per experiment and can change

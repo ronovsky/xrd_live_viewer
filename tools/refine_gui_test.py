@@ -1,0 +1,129 @@
+"""GUI test of the Refinement tab: calibration from a standard file, mask-match flag, Le Bail fit.
+
+    python tools/refine_gui_test.py SCAN.zip CEO2.xye [frame] [screenshot.png]
+
+Runs the viewer off-screen with temporary settings and a temporary profile folder. Needs the
+rietx engine (this Python with rietx, or the repository's .venv-refine).
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from PySide6 import QtCore, QtWidgets  # noqa: E402
+
+from xrdlive import refine, scanio  # noqa: E402
+from xrdlive.gui import MainWindow  # noqa: E402
+
+warnings = []
+
+
+def handler(mode, ctx, msg):
+    if "thread" in msg.lower() or "timer" in msg.lower():
+        warnings.append(msg)
+
+
+def wait(cond, timeout, app):
+    t0 = time.time()
+    while not cond():
+        app.processEvents(QtCore.QEventLoop.AllEvents, 50)
+        if time.time() - t0 > timeout:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    scan_zip, ceo2 = sys.argv[1], sys.argv[2]
+    frame = int(sys.argv[3]) if len(sys.argv) > 3 else 0
+    shot = sys.argv[4] if len(sys.argv) > 4 else None
+    QtCore.qInstallMessageHandler(handler)
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    tmp = tempfile.mkdtemp(prefix="xrdlive_reftest_")
+    settings = QtCore.QSettings(os.path.join(tmp, "s.ini"), QtCore.QSettings.IniFormat)
+    settings.setValue("ref_profile_dir", os.path.join(tmp, "profiles"))
+    w = MainWindow(scan_zip, 1.0, 0, None, settings=settings)
+    w.show()
+    rp = w.refine_panel
+    fails = []
+
+    def check(ok, what):
+        print(("ok   " if ok else "FAIL ") + what)
+        if not ok:
+            fails.append(what)
+
+    check(rp.engine is not None, f"rietx engine found: {rp.engine}")
+    check(wait(lambda: w.scan is not None, 30, app), "scan loaded")
+    w.set_frame(frame)
+    app.processEvents()
+    # no calibration in the folder yet -> built-in default, which matches this beamtime's mask
+    check(rp.active is not None and rp.active.is_default, f"automatic choice = default ({rp.active_note})")
+    print("     flag:", w.lbl_inst.text(), "|", rp.lbl_match.text().splitlines()[0])
+
+    # calibration job (what "Calibrate from standard file…" starts after the file dialog)
+    t0 = time.time()
+    rp._start_job(dict(kind="calibrate", path=ceo2, standard="CeO2", out_dir=os.path.join(tmp, "profiles"), plot=True),
+                  "calibrating")
+    check(wait(lambda: rp.proc is None, 240, app), f"calibration job finished ({time.time() - t0:.1f} s)")
+    print("     ", rp.lbl_job.text().replace("\n", " | "))
+    check(rp.active is not None and not rp.active.is_default and rp.active.standard.startswith("CeO2"),
+          "new calibration selected")
+    txt = rp.txt_inst.toPlainText()
+    check("U " in txt and "FWHM" in txt, "instrument parameters shown")
+    print("\n".join("     " + l for l in txt.splitlines()))
+    check(rp.active_why == [] and "✔" in w.lbl_inst.text(), f"mask flag OK for matching mask: {w.lbl_inst.text()!r}")
+
+    # same calibration with another mask, chosen by hand -> red flag
+    bad = os.path.join(tmp, "other_mask.json")
+    d = json.load(open(rp.active.path, encoding="utf-8"))
+    d["mask"], d["name"] = "/data/some_other_mask.edf", "other_mask"
+    json.dump(d, open(bad, "w", encoding="utf-8"))
+    rp.extra_paths.append(bad)
+    rp.reload_profiles(select=bad)
+    check(rp.active.name == "other_mask" and any(x.startswith("mask") for x in rp.active_why)
+          and "⚠" in w.lbl_inst.text(), f"mask mismatch flagged: {w.lbl_inst.text()!r}")
+    print("     ", rp.lbl_match.text())
+
+    # Le Bail fit of the frame with phases chosen from the reference phases
+    for n, c in rp.fit_checks.items():
+        c.setChecked(n in ("Pt", "Ir"))
+    check("C turbostratic" not in rp.fit_checks and "IrO2 hollandite" in rp.fit_checks,
+          "fit list = refinable reference phases")
+    rp.spin_q0.setValue(2.0)
+    rp.spin_q1.setValue(9.0)
+    rp.spin_med.setValue(5)
+    t0 = time.time()
+    rp.fit_frame()
+    check(wait(lambda: rp.proc is None, 240, app), f"fit job finished ({time.time() - t0:.1f} s)")
+    print("     ", rp.lbl_job.text())
+    check(rp.fit is not None and set(rp.fit["phases"]) == {"Pt", "Ir"}, "fit result for Pt, Ir")
+    check(rp.fit is not None and rp.fit.get("mismatch"), "fit reports the manual, mismatched profile")
+    x, y = rp.curve_calc.getData()
+    check(x is not None and len(x) > 100, "fit overlay drawn")
+    print("     ", rp.txt_fit.toPlainText().replace("\n", "\n      "))
+    w.set_frame(frame + 1 if frame + 1 < w.scan.n_frames else frame - 1)
+    x, _ = rp.curve_calc.getData()
+    check(x is None or len(x) == 0, "overlay hidden on another frame")
+    w.set_frame(frame)
+    rp.cmb_prof.setCurrentIndex(0)
+    check(rp.active is not None and not rp.active_why, f"automatic again: {rp.active_note}")
+    if shot:
+        w.dock_refine.raise_()
+        app.processEvents()
+        w.grab().save(shot)
+        print("screenshot:", shot)
+    check(not warnings, f"Qt threading warnings: {len(warnings)}")
+    w.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+    print("REFINE GUI TEST", "FAILED: " + "; ".join(fails) if fails else "OK")
+    sys.exit(1 if fails else 0)
+
+
+if __name__ == "__main__":
+    main()

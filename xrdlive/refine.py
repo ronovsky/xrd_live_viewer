@@ -39,16 +39,15 @@ import numpy as np
 
 from . import scanio
 
-try:
-    import rietx as rx
-    HAVE_RIETX = True
-    RIETX_VERSION = getattr(rx, "__version__", "?")
-    RIETX_ERROR = ""
-except Exception as _e:  # pragma: no cover - depends on the environment
-    rx = None
-    HAVE_RIETX = False
-    RIETX_VERSION = ""
-    RIETX_ERROR = repr(_e)
+import importlib.util
+
+# rietx is imported lazily (require_rietx): the viewer imports this module only to read and
+# match instrument profiles, which must work without rietx and without its start-up cost.
+rx = None
+HAVE_RIETX = importlib.util.find_spec("rietx") is not None
+RIETX_VERSION = ""
+RIETX_ERROR = "" if HAVE_RIETX else "rietx not found"
+RESULT_TAG = "XRDLIVE_RESULT "  # prefix of the result line printed by the `job` subcommand
 
 PKG_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PROFILE_PATH = os.path.join(PKG_DIR, "default_instrument.json")
@@ -70,9 +69,54 @@ DIST_TOL_M = 2e-3  # detector distance tolerance
 
 
 def require_rietx():
-    if not HAVE_RIETX:
+    global rx, HAVE_RIETX, RIETX_VERSION, RIETX_ERROR
+    if rx is not None:
+        return
+    try:
+        import rietx
+    except Exception as e:  # pragma: no cover - depends on the environment
+        HAVE_RIETX, RIETX_ERROR = False, repr(e)
         raise RuntimeError("rietx is not installed in this Python (needs Python >= 3.11 and "
                            "'pip install -r requirements-refine.txt'). Import error: " + RIETX_ERROR)
+    rx = rietx
+    RIETX_VERSION = getattr(rx, "__version__", "?")
+
+
+def engine_python() -> Optional[str]:
+    """Python interpreter that can run rietx jobs: this one if it has rietx, else the
+    repository's .venv-refine (made by install_refine.bat). None if neither."""
+    if HAVE_RIETX:
+        return sys.executable
+    root = os.path.dirname(PKG_DIR)
+    for p in (os.path.join(root, ".venv-refine", "Scripts", "python.exe"),
+              os.path.join(root, ".venv-refine", "bin", "python")):
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def refinable_phases(path: Optional[str] = None) -> List[str]:
+    """Names of phases in phases.json that have a structure (space_group + asym)."""
+    from .phases import DEFAULT_PATH
+    with open(path or DEFAULT_PATH, encoding="utf-8") as f:
+        return [p["name"] for p in json.load(f)["phases"] if "space_group" in p and "asym" in p]
+
+
+def fwhm_deg(widths: dict, tth) -> np.ndarray:
+    """Instrumental FWHM (degrees 2θ) from TCHZ U V W X Y (rietx: Γ_G² = U tan²θ + V tanθ + W,
+    Γ_L = X/cosθ + Y tanθ), combined with Thompson–Cox–Hastings."""
+    th = np.radians(np.asarray(tth, float) / 2)
+    t, c = np.tan(th), np.cos(th)
+    g = np.sqrt(np.clip(widths.get("u", 0) * t * t + widths.get("v", 0) * t + widths.get("w", 0), 0, None))
+    lo = np.clip(widths.get("x", 0) / c + widths.get("y", 0) * t, 0, None)
+    return (g ** 5 + 2.69269 * g ** 4 * lo + 2.42843 * g ** 3 * lo ** 2 + 4.47163 * g ** 2 * lo ** 3
+            + 0.07842 * g * lo ** 4 + lo ** 5) ** 0.2
+
+
+def fwhm_q(widths: dict, q, wl: float) -> np.ndarray:
+    """Instrumental FWHM in Å⁻¹ at q (Å⁻¹)."""
+    tth = q_to_tth(q, wl)
+    return 2 * np.pi / wl * np.cos(np.radians(tth / 2)) * np.radians(fwhm_deg(widths, tth))
 
 
 # --------------------------------------------------------------------------- conversions
@@ -427,6 +471,67 @@ def lebail(q, I, sigma, meta: dict, phases: Sequence[dict], profile: InstrumentP
     return out
 
 
+# --------------------------------------------------------------------------- GUI jobs
+def _arr(a):
+    return [None if not np.isfinite(v) else float(v) for v in np.asarray(a, float)]
+
+
+def profile_for(meta: dict, when: float, profile_path: Optional[str], dirs: Sequence[str]):
+    """Profile for a pattern: the user's choice (flagged if it does not match the header) or the
+    automatic rule R4. Returns (profile, note, mismatches)."""
+    if profile_path:
+        pr = InstrumentProfile.load(profile_path, is_default=os.path.abspath(profile_path) == os.path.abspath(DEFAULT_PROFILE_PATH))
+        why = mismatch(pr, meta)
+        note = f"selected by user: {pr.name}" + (f" — DOES NOT MATCH the scan: {'; '.join(why)}" if why else "")
+        return pr, note, why
+    pr, note = select_profile(load_profiles(dirs), meta, when)
+    return pr, note, (mismatch(pr, meta) if pr is not None else [])
+
+
+def run_job(job: dict) -> dict:
+    """One GUI request (JSON in, JSON out), run in a separate process by the viewer.
+
+    kind "calibrate": path, standard, q_range, out_dir, valid_from → profile path and summary.
+    kind "lebail": q, I, sigma, meta, when, phases (names), phases_path, profile_path (or None =
+    automatic), profile_dirs, q_range, median, refine_size → fit curves and per-phase results.
+    """
+    kind = job.get("kind")
+    if kind == "calibrate":
+        ip, out = calibrate(job["path"], job.get("standard", "CeO2"), tuple(job.get("q_range") or (1.5, 12.0)),
+                            job.get("out_dir") or DEFAULT_PROFILE_DIR, None, job.get("a"), job.get("valid_from"))
+        png = ""
+        if job.get("plot"):
+            try:
+                png = os.path.splitext(ip.path)[0] + ".png"
+                _plot(out, f"{ip.name}: {job.get('standard', 'CeO2')} calibration", png)
+            except Exception:
+                png = ""
+        return dict(ok=True, kind=kind, profile_path=ip.path, plot=png, describe=ip.describe(), status=out.status,
+                    rwp=out.rwp, seconds=out.seconds, notes=ip.notes,
+                    q=_arr(out.q), y_obs=_arr(out.y_obs), y_calc=_arr(out.y_calc), y_bg=_arr(out.y_bg),
+                    diagnostics=[d for d in out.diagnostics if d.startswith(("warning", "error"))])
+    if kind == "lebail":
+        meta = job.get("meta") or {}
+        pr, note, why = profile_for(meta, float(job.get("when") or time.time()), job.get("profile_path"),
+                                    job.get("profile_dirs") or [DEFAULT_PROFILE_DIR])
+        if pr is None:
+            return dict(ok=False, kind=kind, error=note)
+        ents = phase_entries(job["phases"], job.get("phases_path"))
+        sig = job.get("sigma")
+        out = lebail(np.asarray(job["q"], float), np.asarray(job["I"], float),
+                     None if sig is None else np.asarray(sig, float), meta, ents, pr,
+                     tuple(job["q_range"]) if job.get("q_range") else None, int(job.get("median") or 0),
+                     bool(job.get("refine_size", True)), note)
+        phases = {}
+        for n, d in out.phases.items():
+            phases[n] = {k: (list(v) if isinstance(v, tuple) else v) for k, v in d.items()}
+        return dict(ok=True, kind=kind, status=out.status, rwp=out.rwp, seconds=out.seconds,
+                    profile_path=pr.path, profile_name=pr.name, profile_note=note, mismatch=why,
+                    q=_arr(out.q), y_obs=_arr(out.y_obs), y_calc=_arr(out.y_calc), y_bg=_arr(out.y_bg),
+                    phases=phases, diagnostics=[d for d in out.diagnostics if d.startswith(("warning", "error"))])
+    raise ValueError(f"unknown job kind {kind!r}")
+
+
 # --------------------------------------------------------------------------- CLI
 def _plot(out: FitOutput, title: str, path: str):
     import matplotlib
@@ -492,8 +597,18 @@ def main(argv=None):
     lb.add_argument("--no-size", action="store_true")
     lb.add_argument("--profiles", default=DEFAULT_PROFILE_DIR)
     lb.add_argument("--plot", default=None, help="save a PNG of the fit")
+    sub.add_parser("job", help="(used by the viewer) read one JSON job on stdin, print the JSON result")
     a = ap.parse_args(argv)
 
+    if a.cmd == "job":
+        import traceback
+        try:
+            res = run_job(json.loads(sys.stdin.read()))
+        except Exception as e:
+            res = dict(ok=False, error=f"{type(e).__name__}: {e}", traceback=traceback.format_exc())
+        sys.stdout.write("\n" + RESULT_TAG + json.dumps(res) + "\n")
+        sys.stdout.flush()
+        return
     if a.cmd == "calibrate":
         qr = tuple(float(v) for v in a.q.split(","))
         if a.valid_from:

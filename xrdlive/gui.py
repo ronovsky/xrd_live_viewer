@@ -16,6 +16,7 @@ from . import __version__
 from . import phases as ph
 from . import processing as proc
 from . import scanio
+from .refine_panel import RefinePanel
 
 pg.setConfigOptions(imageAxisOrder="row-major", antialias=False, background="w", foreground="k")
 
@@ -178,6 +179,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_scan.setStyleSheet("font-weight:600")
         self.lbl_mask = QtWidgets.QLabel("")
         self.lbl_mask.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.lbl_inst = QtWidgets.QLabel("")  # instrument-profile match flag (set by RefinePanel)
         self.btn_prev = QtWidgets.QToolButton(text="◀")
         self.btn_next = QtWidgets.QToolButton(text="▶")
         self.slider = FrameSlider()
@@ -187,7 +189,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_play = QtWidgets.QPushButton("Play")
         self.btn_play.setCheckable(True)
         self.spin_fps = QtWidgets.QSpinBox(minimum=1, maximum=60, value=10, suffix=" fps")
-        for w in (self.lbl_scan, self.lbl_mask, self.btn_prev, self.slider, self.btn_next, self.lbl_frame, self.btn_play, self.spin_fps):
+        for w in (self.lbl_scan, self.lbl_mask, self.lbl_inst, self.btn_prev, self.slider, self.btn_next, self.lbl_frame, self.btn_play, self.spin_fps):
             bar.addWidget(w, 1 if w is self.slider else 0)
         vl.addLayout(bar)
 
@@ -349,6 +351,21 @@ class MainWindow(QtWidgets.QMainWindow):
         dock.setMinimumWidth(340)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
 
+        # --- refinement dock (instrument calibration + Le Bail), a tab next to the controls
+        rdock = QtWidgets.QDockWidget("Refinement (rietx)", self)
+        rdock.setObjectName("refine")
+        rdock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
+        self.refine_panel = RefinePanel(self)
+        rscroll = QtWidgets.QScrollArea()
+        rscroll.setWidgetResizable(True)
+        rscroll.setWidget(self.refine_panel)
+        rdock.setWidget(rscroll)
+        rdock.setMinimumWidth(340)
+        self.addDockWidget(Qt.LeftDockWidgetArea, rdock)
+        self.tabifyDockWidget(dock, rdock)
+        dock.raise_()
+        self.dock_controls, self.dock_refine = dock, rdock
+
         # --- status bar
         self.status_cursor = QtWidgets.QLabel()
         self.status_cursor.setFont(QtGui.QFont("Consolas", 9))
@@ -452,9 +469,11 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("geometry", self.saveGeometry())
         s.setValue("winstate", self.saveState())
         s.setValue("split", self.split.saveState())
+        self.refine_panel.save_settings()
 
     def closeEvent(self, ev):
         self._save_settings()
+        self.refine_panel.shutdown()
         QtCore.QMetaObject.invokeMethod(self.backend, "stop", Qt.BlockingQueuedConnection)
         self._wthread.quit()
         self._wthread.wait(5000)
@@ -721,6 +740,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_frame.setText(f"frame {f:4d}/{s.n_frames - 1}  #{s.frame_idx[f]:04d}")
         self.lbl_frame.setToolTip(f"ΣI = {tot:.4g}")
         self._show_mask()
+        self.refine_panel.update_active()
+        self.refine_panel.show_overlay()
         self._auto_y()
 
     def _show_mask(self):
@@ -783,6 +804,7 @@ class MainWindow(QtWidgets.QMainWindow):
             cb.toggled.connect(lambda *_: self._draw_phases())
             self.phase_layout.addWidget(cb, i // 2, i % 2)
             self.phase_checks[p.name] = cb
+        self.refine_panel.set_phases(self.phases)
         self._draw_phases()
 
     def _enabled_phases(self):
