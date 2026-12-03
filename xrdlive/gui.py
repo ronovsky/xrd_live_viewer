@@ -51,6 +51,14 @@ class Backend(QObject):
         self._timer.timeout.connect(self.poll)
         self._timer.start(0)
 
+    @Slot()
+    def stop(self):
+        """Called (blocking) from the GUI thread before the worker thread quits."""
+        if self._timer is not None:
+            self._timer.stop()
+            self._timer.deleteLater()
+            self._timer = None
+
     @Slot(object, int, int)
     def configure(self, roots, depth, poll_ms):
         self.roots, self.depth, self.poll_ms = list(roots), int(depth), int(poll_ms)
@@ -432,8 +440,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def closeEvent(self, ev):
         self._save_settings()
+        QtCore.QMetaObject.invokeMethod(self.backend, "stop", Qt.BlockingQueuedConnection)
         self._wthread.quit()
-        self._wthread.wait(3000)
+        self._wthread.wait(5000)
         super().closeEvent(ev)
 
     # ------------------------------------------------------------------ backend
@@ -441,13 +450,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self._wthread = QThread(self)
         self.backend = Backend()
         self.backend.moveToThread(self._wthread)
+        self._wthread.finished.connect(self.backend.deleteLater)
         self._wthread.started.connect(self.backend.start)
         self.sigConfigure.connect(self.backend.configure, Qt.QueuedConnection)
         self.sigRequest.connect(self.backend.request, Qt.QueuedConnection)
-        self.backend.sourcesUpdated.connect(self._sources_updated)
-        self.backend.scanLoaded.connect(self._scan_loaded)
-        self.backend.message.connect(lambda m: self.statusBar().showMessage(m, 6000))
-        self.backend.polled.connect(self._polled)
+        # Backend signals are emitted in the worker thread. Connect them only to bound
+        # methods of this window, queued, so the slots run in the GUI thread. A lambda
+        # here would run in the worker thread and touch widgets from there.
+        q = Qt.QueuedConnection
+        self.backend.sourcesUpdated.connect(self._sources_updated, q)
+        self.backend.scanLoaded.connect(self._scan_loaded, q)
+        self.backend.message.connect(self._backend_message, q)
+        self.backend.polled.connect(self._polled, q)
         self._wthread.start()
         self._configure_backend()
 
@@ -461,11 +475,17 @@ class MainWindow(QtWidgets.QMainWindow):
             self.ed_folder.setText(os.path.normpath(d))
             self._configure_backend()
 
+    @Slot(str)
+    def _backend_message(self, m):
+        self.statusBar().showMessage(m, 6000)
+
+    @Slot(float, float)
     def _polled(self, t, dt):
         n = len(self.sources)
         self.status_poll.setText(f"{n} scans · last poll {time.strftime('%H:%M:%S', time.localtime(t))} ({dt:.2f} s)")
 
     # ------------------------------------------------------------------ scan list
+    @Slot(object)
     def _sources_updated(self, srcs):
         old_keys = set(self.sources)
         self.sources = srcs
@@ -522,6 +542,7 @@ class MainWindow(QtWidgets.QMainWindow):
             f.setBold(it.data(0, Qt.UserRole) == key)
             it.setFont(0, f)
 
+    @Slot(object)
     def _scan_loaded(self, scan):
         if scan.key != self.current_key:
             return

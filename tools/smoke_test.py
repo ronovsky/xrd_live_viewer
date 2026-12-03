@@ -22,6 +22,18 @@ from PySide6 import QtCore, QtWidgets  # noqa: E402
 from xrdlive.gui import MainWindow  # noqa: E402
 
 
+QT_PROBLEMS = []
+
+
+def _qt_handler(mode, ctx, msg):
+    if any(k in msg for k in ("different thread", "another thread", "Cannot create children")):
+        QT_PROBLEMS.append(msg)
+    sys.__stderr__.write(msg + "\n")
+
+
+QtCore.qInstallMessageHandler(_qt_handler)
+
+
 def wait(app, cond, timeout=60):
     t = time.time()
     while not cond():
@@ -74,7 +86,11 @@ def main():
     w.grab().save(os.path.join(out, "phases_bgsubnorm_frame75.png"))
     print("screenshots in", out)
     w.close()
-    return 1 if bad else 0
+    for _ in range(20):
+        app.processEvents()
+        time.sleep(0.02)
+    print("Qt threading warnings:", len(QT_PROBLEMS))
+    return 1 if bad or QT_PROBLEMS else 0  # (now also counts warnings raised while closing)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,22 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-03 — v0.1.2: fix cross-thread status-bar update (first run on the beamline PC)
+
+* First run on the beamline PC (Python 3.15, PySide6 6.12.1) printed
+  `QObject: Cannot create children for a parent that is in a different thread (Parent is QStatusBar)`
+  and `Timers cannot be stopped from another thread`.
+* Cause: the backend's `message` signal was connected to a **lambda**. A lambda has no owning
+  QObject, so PySide runs it in the emitting (worker) thread, and `statusBar().showMessage()`
+  then created its timer from the worker thread. The same warning reproduced here on the old
+  code. The earlier test runs had not reported it.
+* Fix: all backend signals now go to bound `@Slot` methods with `Qt.QueuedConnection`. On close,
+  the worker's QTimer is stopped inside the worker thread (blocking invoke of `Backend.stop`),
+  and the backend is deleted when its thread finishes.
+* Tests: `tools/smoke_test.py` and `tools/live_test.py` now install a Qt message handler and
+  fail on any cross-thread warning, including during shutdown. Both pass with 0 warnings;
+  unit tests 11/11.
+
 ## 2026-12-03 — v0.1.1: mask file shown per scan
 
 * User request: each scan should show which mask file was used for its integration.

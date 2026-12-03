@@ -24,6 +24,18 @@ from simulate_live import run  # noqa: E402
 from xrdlive.gui import MainWindow  # noqa: E402
 
 
+QT_PROBLEMS = []
+
+
+def _qt_handler(mode, ctx, msg):
+    if any(k in msg for k in ("different thread", "another thread", "Cannot create children")):
+        QT_PROBLEMS.append(msg)
+    sys.__stderr__.write(msg + "\n")
+
+
+QtCore.qInstallMessageHandler(_qt_handler)
+
+
 def main():
     zp = sys.argv[1]
     d = tempfile.mkdtemp()
@@ -64,8 +76,15 @@ def main():
         time.sleep(0.02)
     print("now showing:", w.scan.key, w.scan.n_frames, "frame", w.frame)
     assert w.scan.key.startswith("liveB") and w.scan.n_frames == 8 and w.frame == 7
-    print("LIVE TEST OK")
     w.close()
+    for _ in range(20):
+        app.processEvents()
+        time.sleep(0.02)
+    assert not QT_PROBLEMS, QT_PROBLEMS
+    print("LIVE TEST OK")
+    for _ in range(20):
+        app.processEvents()
+        time.sleep(0.02)
 
 
 if __name__ == "__main__":

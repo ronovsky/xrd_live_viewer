@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.1.1** (2026-12-03)
+Version covered: **0.1.2** (2026-12-03)
 
 ---
 
@@ -98,6 +98,10 @@ column (file name; full path in the tooltip), taken from the first frame's heade
 the mask next to the scan name. The mask of every frame is read when the scan loads; if a scan mixes
 masks, the frame bar turns red, shows the current frame's mask, and lists all masks in its tooltip.
 `none` = integrated without a mask; `?` = no `mask_file` line in the header.
+
+**B14 — Threading.** All widget updates run in the GUI thread. Backend signals reach the window only
+through queued connections to bound slots. The worker's poll timer is stopped inside the worker thread
+before the app exits. The smoke and live tests fail if Qt reports any cross-thread warning.
 
 **B12 — Persistence.** Folder, options, enabled phases, q range and window layout are
 stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
