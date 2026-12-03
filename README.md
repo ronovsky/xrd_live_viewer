@@ -56,7 +56,7 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 
 ## Phase fitting with rietx (optional)
 
-Needs Python 3.11 or newer. Install once, into a separate `.venv-refine`:
+Needs Python 3.11–3.14 (rietx depends on gemmi, which has no Windows wheels for Python 3.15 yet). The viewer itself can stay on 3.15: `install_refine.bat` picks a 3.11–3.14 found by `py` for a separate `.venv-refine`. If none is installed, install one next to 3.15 with `py install 3.14` (or `winget install -e --id Python.Python.3.14`) and run it again:
 
 ```powershell
 .\install_refine.bat

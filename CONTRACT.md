@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.4.0** (2026-12-03)
+Version covered: **0.4.1** (2026-12-03)
 
 ---
 
@@ -136,7 +136,7 @@ Module `xrdlive/refine.py` (command line `python -m xrdlive.refine …`, since 0
 *Refinement (rietx)* tab of the viewer (`xrdlive/refine_panel.py`, since 0.4.0, R8–R11).
 
 **R1 — Optional dependency.** Engine: **rietx** (rietx.org, MIT), installed with
-`install_refine.bat` into a separate `.venv-refine` (needs Python ≥ 3.11). The viewer never imports
+`install_refine.bat` into a separate `.venv-refine` (needs Python 3.11–3.14: gemmi has no 3.15 wheels yet; the batch file picks one with `py`). The viewer never imports
 rietx and works without it. `refine.py` imports it lazily (only when a fit or calibration runs) and
 fails with an explanation if missing.
 

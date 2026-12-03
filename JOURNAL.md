@@ -4,6 +4,24 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-03 — v0.4.1: install_refine.bat picks Python 3.11–3.14
+
+**Problem (beamline PC, Python 3.15).** `install_refine.bat` failed building gemmi from source: CMake
+found no C/C++ compiler (`nmake` missing). rietx imports gemmi at its core (CIF and scattering
+modules), so it cannot be skipped. Checked with `pip download --only-binary=:all: --platform
+win_amd64`: on 3.15 only gemmi is missing (scipy, matplotlib and rietx-kernels (abi3) have wheels);
+gemmi 0.7.5 has wheels for 3.13 and 3.14.
+
+**Fix.** The batch file asks `py` for 3.14, 3.13, 3.12, 3.11 (in that order) and builds `.venv-refine`
+with the first one found. An existing `.venv-refine` made with another Python is removed first. If
+none is found, it stops with install instructions (`py install 3.14` or
+`winget install -e --id Python.Python.3.14`). Wheels only for gemmi (`--only-binary=gemmi`), so it
+fails fast instead of compiling. PySide6 is no longer installed into `.venv-refine` (the jobs do not
+need it). The viewer keeps its own `.venv` on 3.15. The two environments are independent, because
+the GUI runs rietx as a separate process (v0.4.0).
+
+Tested locally: picks 3.14, keeps the existing 3.14 venv, prints `rietx 1.13.0 OK`.
+
 ## 2026-12-03 — v0.4.0: Refinement tab in the viewer (calibration choice, mask flag, Le Bail fit)
 
 **User requests.**
