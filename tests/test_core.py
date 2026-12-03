@@ -41,6 +41,14 @@ def test_rutile_strongest():
     assert max(r.values(), key=lambda x: x.rel).hkl == "110"
 
 
+def test_hollandite_iro2():
+    r = _refl("IrO2 hollandite")
+    top = [x.hkl for x in sorted(r.values(), key=lambda x: -x.rel)[:2]]
+    assert top == ["211", "310"]
+    assert "110" in r and "200" in r and "100" not in r and "001" not in r  # I-centring
+    assert abs(r["110"].d - 10.037 / np.sqrt(2)) < 1e-3
+
+
 def test_anatase_screw_axis():
     r = _refl("TiO2 anatase")
     assert "002" not in r and "004" in r

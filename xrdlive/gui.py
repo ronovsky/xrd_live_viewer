@@ -19,6 +19,9 @@ from . import scanio
 
 pg.setConfigOptions(imageAxisOrder="row-major", antialias=False, background="w", foreground="k")
 
+STICK_H = 0.6         # stick height (rows are 1 unit) leaving room for the hkl label above
+LABEL_PX = 12         # minimum spacing of vertical hkl labels in the pattern (pixels)
+LABEL_PT = 7
 HEATMAP_MIN_I = 15.0  # heatmap shows only the strong reference lines (it gets crowded)
 AXIS_W = 70  # fixed left-axis width so the 1D plot and the stick strip line up
 
@@ -248,8 +251,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.split.setStretchFactor(0, 3)
         self.split.setStretchFactor(1, 2)
 
-        # phase line items (created in _load_phases)
+        # phase line items and hkl labels (created in _draw_phases)
         self.phase_items = []
+        self.labels1 = []  # (TextItem, q, rel) in the pattern
+        self.labels2 = []  # (TextItem, q, rel, row) in the stick strip
 
         # --- side panel (dock)
         dock = QtWidgets.QDockWidget("Data & display", self)
@@ -322,12 +327,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spin_minI = QtWidgets.QDoubleSpinBox(minimum=0, maximum=100, value=5, decimals=1, suffix=" %")
         self.spin_minI.setToolTip("Draw lines only for reflections stronger than this (relative to strongest)")
         self.chk_hmlines = QtWidgets.QCheckBox("on heatmap (≥15 %)")
+        self.chk_hkl = QtWidgets.QCheckBox("hkl labels")
+        self.chk_hkl.setChecked(True)
+        self.chk_hkl.setToolTip("Label reference lines with hkl in the pattern and the stick strip "
+                                "(overlapping labels are hidden; zoom in to see more)")
         self.chk_hmlines.setChecked(True)
         self.btn_reload_ph = QtWidgets.QPushButton("Reload")
         self.btn_reload_ph.setToolTip("Re-read phases.json (edit lattice parameters there)")
         hb.addWidget(QtWidgets.QLabel("min I"))
         hb.addWidget(self.spin_minI)
         hb.addWidget(self.chk_hmlines)
+        hb.addWidget(self.chk_hkl)
         hb.addWidget(self.btn_reload_ph)
         pl.addLayout(hb)
         pl.addStretch(0)
@@ -369,6 +379,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chk_autoy.toggled.connect(lambda *_: self._auto_y())
         self.spin_minI.valueChanged.connect(lambda *_: self._draw_phases())
         self.chk_hmlines.toggled.connect(lambda *_: self._draw_phases())
+        self.chk_hkl.toggled.connect(lambda *_: self._draw_phases())
+        self.vb1.sigXRangeChanged.connect(lambda *_: self._layout_labels())
+        self.vb1.sigResized.connect(lambda *_: self._layout_labels())
         self.btn_reload_ph.clicked.connect(self._load_phases)
         self.vb1.sigXRangeChanged.connect(lambda *_: self._auto_y())
         self.vb1.sigYRangeChanged.connect(lambda *_: self._update_phase_line_y())
@@ -401,6 +414,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chk_loghm.setChecked(s.value("loghm", True, bool))
         self.spin_minI.setValue(float(s.value("minI", 5.0)))
         self.chk_hmlines.setChecked(s.value("hmlines", True, bool))
+        self.chk_hkl.setChecked(s.value("hkl", True, bool))
         try:
             self._phase_state = json.loads(s.value("phases_on", "{}", str))
         except Exception:
@@ -432,6 +446,7 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("loghm", self.chk_loghm.isChecked())
         s.setValue("minI", self.spin_minI.value())
         s.setValue("hmlines", self.chk_hmlines.isChecked())
+        s.setValue("hkl", self.chk_hkl.isChecked())
         s.setValue("phases_on", json.dumps({n: c.isChecked() for n, c in self.phase_checks.items()}))
         s.setValue("xrange", list(self.vb1.viewRange()[0]))
         s.setValue("geometry", self.saveGeometry())
@@ -777,6 +792,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for plot, item in self.phase_items:
             plot.removeItem(item)
         self.phase_items = []
+        self.labels1, self.labels2 = [], []
         on = self._enabled_phases()
         minI = self.spin_minI.value()
         nf = self.scan.n_frames if self.scan is not None else 1
@@ -797,11 +813,28 @@ class MainWindow(QtWidgets.QMainWindow):
             self.phase_items.append((self.p1, it))
             # stick strip: one row per phase, height ∝ intensity
             keep = rel >= min(minI, 1.0)
-            st = pg.PlotDataItem(*pairs(q[keep], row, row + 0.9 * rel[keep] / 100.0), connect="pairs",
+            st = pg.PlotDataItem(*pairs(q[keep], row, row + STICK_H * rel[keep] / 100.0), connect="pairs",
                                  pen=pg.mkPen(col, width=2))
             self.p2.addItem(st)
             self.phase_items.append((self.p2, st))
             ticks.append((row + 0.4, p.name))
+            # hkl labels
+            if self.chk_hkl.isChecked():
+                for r in p.reflections:
+                    if r.rel < minI:
+                        continue
+                    t1 = pg.TextItem(r.hkl, color=col, angle=90, anchor=(1, 0.5))
+                    t1.setFont(QtGui.QFont("Arial", LABEL_PT))
+                    t1.setZValue(-4)
+                    self.p1.addItem(t1, ignoreBounds=True)
+                    self.phase_items.append((self.p1, t1))
+                    self.labels1.append((t1, r.q, r.rel))
+                    t2 = pg.TextItem(r.hkl, color=col, anchor=(0.5, 1))
+                    t2.setFont(QtGui.QFont("Arial", LABEL_PT))
+                    t2.setPos(r.q, row + STICK_H * r.rel / 100.0)
+                    self.p2.addItem(t2, ignoreBounds=True)
+                    self.phase_items.append((self.p2, t2))
+                    self.labels2.append((t2, r.q, r.rel, row))
             # heatmap
             if self.chk_hmlines.isChecked():
                 c2 = QtGui.QColor(col)
@@ -814,16 +847,45 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.phase_items.append((self.p3, hm))
         self.p2.getAxis("left").setTicks([ticks, []])
         self.p2.setYRange(0, max(1, len(on)), padding=0.02)
+        self._layout_labels()
+
+    def _layout_labels(self):
+        """Show only hkl labels inside the q window that do not overlap (strongest win)."""
+        if not (self.labels1 or self.labels2):
+            self._update_phase_line_y()
+            return
+        x0, x1 = self.vb1.viewRange()[0]
+        px_per_q = max(self.vb1.width(), 1) / max(x1 - x0, 1e-9)
+
+        def cull(items, sep_px, key=lambda it: 0):
+            kept = {}
+            for it in sorted(items, key=lambda it: -it[2]):
+                t, qq = it[0], it[1]
+                ok = x0 <= qq <= x1
+                if ok:
+                    lst = kept.setdefault(key(it), [])
+                    ok = all(abs(qq - k[1]) * px_per_q >= sep_px(it, k) for k in lst)
+                    if ok:
+                        lst.append(it)
+                t.setVisible(ok)
+
+        cull(self.labels1, lambda a, b: LABEL_PX)
+        cull(self.labels2, lambda a, b: 3.5 * (len(a[0].textItem.toPlainText()) + len(b[0].textItem.toPlainText())) + 4,
+             key=lambda it: it[3])
         self._update_phase_line_y()
 
     def _update_phase_line_y(self):
         y0, y1 = self.vb1.viewRange()[1]
         for plot, it in self.phase_items:
-            if plot is self.p1:
+            if plot is self.p1 and isinstance(it, pg.PlotDataItem):
                 x, _ = it.getData()
                 if x is None or len(x) == 0:
                     continue
                 it.setData(x, np.tile([y0, y1], len(x) // 2))
+        ytop = y1 - 0.01 * (y1 - y0)
+        for t, qq, _ in self.labels1:
+            if t.isVisible():
+                t.setPos(qq, ytop)
 
     def _nearest_reflection(self, qv, tol):
         best = None

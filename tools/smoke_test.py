@@ -77,13 +77,20 @@ def main():
         app.processEvents()
         w.grab().save(os.path.join(out, f"mode{mode}_frame75.png"))
     print("frames with curve outside y-window:", bad)
-    for name in ("α-Ti", "TiO2 rutile", "Graphite-2H"):
+    for name in ("IrO2 hollandite", "TiO2 rutile", "Graphite-2H"):
         w.phase_checks[name].setChecked(True)
     w.cmb_mode.setCurrentIndex(3)
     w.vb1.setXRange(1.0, 8.0, padding=0)
     w.set_frame(75)
     app.processEvents()
     w.grab().save(os.path.join(out, "phases_bgsubnorm_frame75.png"))
+    vis = sum(t.isVisible() for t, *_ in w.labels1)
+    print(f"hkl labels: {len(w.labels1)} in pattern, {vis} visible at q 1-8")
+    w.vb1.setXRange(2.2, 3.0, padding=0)
+    app.processEvents()
+    w.grab().save(os.path.join(out, "phases_zoom_hkl.png"))
+    vis2 = sum(t.isVisible() for t, *_ in w.labels1)
+    print(f"visible after zoom to q 2.2-3.0: {vis2}")
     print("screenshots in", out)
     w.close()
     for _ in range(20):

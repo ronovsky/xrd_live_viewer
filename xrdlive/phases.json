@@ -23,6 +23,18 @@
                 ["O", 0.808, 0.192, 0.5, 1, 0.5], ["O", 0.192, 0.808, 0.5, 1, 0.5]]
     },
     {
+      "name": "IrO2 hollandite", "color": "#b8860b", "enabled": false,
+      "description": "Hollandite-type K0.25IrO2 (K2Ir8O16), tetragonal I4/m approximation (a = 10.037, c = 3.1527 Å) of the slightly monoclinic I2/m cell a = 10.0206, b = 3.15268, c = 10.0535 Å, β = 90.11° (Bestaoui, Deniard, Brec, J. Solid State Chem. 1995). Atom positions: generic hollandite (α-MnO2 type), approximate. Leached/protonated hollandite IrO2 has less K: lower K occupancy if needed.",
+      "cell": [10.037, 10.037, 3.1527, 90, 90, 90], "centering": "I",
+      "atoms": [["Ir", 0.350, 0.167, 0, 1, 0.3], ["Ir", 0.650, 0.833, 0, 1, 0.3],
+                ["Ir", 0.833, 0.350, 0, 1, 0.3], ["Ir", 0.167, 0.650, 0, 1, 0.3],
+                ["O", 0.153, 0.202, 0, 1, 0.5], ["O", 0.847, 0.798, 0, 1, 0.5],
+                ["O", 0.798, 0.153, 0, 1, 0.5], ["O", 0.202, 0.847, 0, 1, 0.5],
+                ["O", 0.542, 0.166, 0, 1, 0.5], ["O", 0.458, 0.834, 0, 1, 0.5],
+                ["O", 0.834, 0.542, 0, 1, 0.5], ["O", 0.166, 0.458, 0, 1, 0.5],
+                ["K", 0, 0, 0.5, 1, 1.5]]
+    },
+    {
       "name": "α-Ti", "color": "#7f7f7f", "enabled": false,
       "description": "α-Ti hcp P6_3/mmc, a = 2.9508, c = 4.6855 Å (ICDD 44-1294)",
       "cell": [2.9508, 2.9508, 4.6855, 90, 90, 120], "centering": "P",

@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.1.2** (2026-12-03)
+Version covered: **0.2.0** (2026-12-03)
 
 ---
 
@@ -83,8 +83,15 @@ adjustable in the histogram widget; levels are kept while a live scan grows.
 (default 5 %), (b) one row per phase in the stick strip under the pattern, with stick
 height ∝ I_rel, and (c) dashed lines in the heatmap for I_rel ≥ max(*min I*, 15 %).
 Hovering shows q, d, I and the nearest reflection (phase, hkl, d, I_rel).
-Default phases: Pt, Ir, IrO₂ (rutile) on; α-Ti, β-Ti, TiO₂ rutile, TiO₂ anatase,
+With *hkl labels* on (default), every reflection with I_rel ≥ *min I* is labelled with its hkl, in the
+phase colour: vertically at the top of the pattern and above each stick in the strip. Only labels inside
+the visible q window are shown. Overlapping labels are hidden, the stronger reflection winning (pattern:
+across all phases, ≥ 12 px apart; strip: per phase row), so zooming in reveals more. When reflections
+of one phase coincide (e.g. cubic 333/511), the label is the representative index.
+Default phases: Pt, Ir, IrO₂ (rutile) on; IrO₂ hollandite, α-Ti, β-Ti, TiO₂ rutile, TiO₂ anatase,
 δ-TiH₂, graphite-2H, diamond, turbostratic C off.
+IrO₂ hollandite is K₀.₂₅IrO₂ in a tetragonal I4/m approximation of its slightly monoclinic cell, with
+generic hollandite atom positions: its positions are approximate to ≈0.3 % in d, its intensities more so.
 
 **B11 — Reference intensities** are kinematic guide values:
 I ∝ Σ|F|²/q² (Cromer–Mann form factors, isotropic B, Lorentz factor of an

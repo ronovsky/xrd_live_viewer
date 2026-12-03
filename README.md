@@ -6,7 +6,7 @@ Watches an experiment folder and shows new azimuthally integrated XRD scans
 * the 1D pattern of one frame, chosen with a slider, with the y-axis fitted to the
   visible q window, so a changing background never pushes the curve off-screen;
 * a frame × q heatmap next to it (click it to jump to a frame);
-* toggleable reference lines and a stick strip for Pt, Ir, IrO₂, Ti phases
+* toggleable, hkl-labelled reference lines and a stick strip for Pt, Ir, IrO₂ (rutile and hollandite), Ti phases
   (α, β, TiO₂ rutile and anatase, TiH₂) and carbon (graphite, diamond, turbostratic C).
 
 See [CONTRACT.md](CONTRACT.md) for exact behaviour and [JOURNAL.md](JOURNAL.md) for
@@ -48,7 +48,7 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Zoom q | drag a box in the pattern; the heatmap follows. Double-click resets |
 | Pick frame in heatmap | click, or drag the red line |
 | Background drift | keep *Auto-fit Y* on; for frame-to-frame comparison use *Normalized* or *Bg-subtracted (SNIP)* |
-| Phase info | hover a line: the status bar shows phase, hkl, d and I_rel |
+| Phase info | lines carry hkl labels (toggle *hkl labels*; zoom in to see more); hovering shows phase, hkl, d and I_rel |
 | Lattice parameters | edit `xrdlive/phases.json`, then press *Reload* |
 | Live measurement | tick *Follow last frame*; *Auto-open newest scan* switches to new scans |
 | Integration mask | shown next to the scan name and in the *Mask* column; turns red if a scan mixes masks |

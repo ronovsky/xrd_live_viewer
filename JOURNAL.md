@@ -4,6 +4,24 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-03 — v0.2.0: IrO₂ hollandite phase; hkl labels
+
+* **IrO₂ hollandite** added (off by default, colour dark gold). Literature: K_xIrO₂ (x ≈ 0.25) is
+  monoclinic I2/m, a = 10.0206, b = 3.15268, c = 10.0535 Å, β = 90.113° (Bestaoui, Deniard, Brec,
+  J. Solid State Chem. 1995). Atom positions were not available, so the phase uses the tetragonal
+  I4/m approximation a = (a+c)/2 = 10.037 Å, c = 3.1527 Å, generic hollandite (α-MnO₂-type)
+  positions, and K on 2b with occupancy 1. Result: strongest 211 (d 2.580), 310 (3.174),
+  521, 411, 200 (5.02), 110 (7.10). **Caution:** hollandite 211 (2.580 Å) and rutile IrO₂ 101
+  (2.583 Å) coincide. The low-q 110/200 lines and 310 are what tell the two phases apart.
+  If a CIF with refined positions becomes available, replace the entry.
+  Added the K Cromer–Mann coefficients.
+* **hkl labels** in the pattern (vertical, top of plot) and above the sticks in the strip, with
+  overlap culling (strongest first) recomputed on zoom/pan/resize (CONTRACT B10). Stick height
+  reduced to 0.6 of a row to make room. Toggle: *hkl labels*.
+* Tests: 12/12 unit tests (new: hollandite I-centring and strongest lines). Smoke test passes
+  (1.3 ms/frame with labels, y-window invariant 0 violations, 0 Qt threading warnings).
+  At q 1–8 with 6 phases on: 30 of 101 labels shown; zoomed to q 2.2–3.0: all 9 shown.
+
 ## 2026-12-03 — v0.1.2: fix cross-thread status-bar update (first run on the beamline PC)
 
 * First run on the beamline PC (Python 3.15, PySide6 6.12.1) printed
