@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.2.0** (2026-12-03)
+Version covered: **0.3.0** (2026-12-03)
 
 ---
 
@@ -126,32 +126,67 @@ stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
 
 * No reading of raw detector images or HDF5/NeXus integration results.
 * No re-integration, no calibration.
-* No fitting/refinement yet (see §6).
+* No fitting in the GUI yet; command-line Le Bail only (see §6).
 * (Clarified) Data arrive both as loose `.xye` and as `.zip`; both are first-class inputs (§2, B2).
 * No editing of phases inside the GUI (edit `phases.json`, press *Reload*).
 
-## 6. Planned extension: fast phase estimation (Le Bail / Rietveld)
+## 6. Phase estimation (Le Bail) with rietx: command line, 0.3.0
 
-Not implemented. Intended shape, so the current code stays compatible:
+Module `xrdlive/refine.py`, command `python -m xrdlive.refine …`. Not yet in the GUI.
 
-* A module `xrdlive/refine.py` exposing
-  `refine(q, I, sigma, phases, mode="lebail"|"rietveld", q_range=…) -> RefineResult`
-  with per-phase scale / weight fraction, lattice parameters, crystallite size (from width),
-  Rwp, and the calculated pattern.
-* Runs in a worker thread on the current frame or on all frames of a scan; results shown as
-  an overlay (calc, difference) and as per-phase traces vs frame next to the heatmap.
-* Engine: **rietx** (rietx.org, `pip install rietx`, MIT; needs Python ≥ 3.11). It is an optional
-  dependency: the viewer must still start and work without it, and refinement controls are disabled
-  when it is not installed.
-* rietx accepts only 2θ/TOF axes, so data are passed in memory as 2θ
-  (2θ = 2·asin(qλ/4π), λ from the pyFAI header) with a Debye–Scherrer instrument at the same λ.
-  Our files are never handed to its file reader.
-* Phases come from CIFs or are built from `phases.json` (cell and atoms are already there).
+**R1 — Optional dependency.** Engine: **rietx** (rietx.org, MIT), installed with
+`install_refine.bat` into a separate `.venv-refine` (needs Python ≥ 3.11). The viewer never imports
+rietx and works without it. `refine.py` imports it lazily and fails with an explanation if missing.
+
+**R2 — Data hand-over.** rietx reads only 2θ/TOF axes, so patterns are passed in memory as
+2θ = 2·asin(qλ/4π), with λ from the header. Our files are never given to rietx's file reader.
+The instrument is Debye–Scherrer with polarization K = 1 (pyFAI already corrected it) and **no
+anomalous dispersion** (rietx's f′/f″ table ends at 70 keV, and 80 keV is just above the Ir and Pt
+K edges). Positions and widths are unaffected; Rietveld intensities and weight fractions will be
+until f′/f″ are supplied.
+
+**R3 — Instrument calibration.** `calibrate STANDARD.xye [--standard CeO2|LaB6|Si]` refines the
+instrument profile (TCHZ U V W X Y), zero shift and background on an integrated standard, in
+Le Bail mode with the certified cell held fixed (CeO₂: NIST SRM 674b, a = 5.411651 Å). Intensity
+errors of the standard therefore cannot bias the widths. The result is saved as one JSON file in a
+profile folder (default `instrument_profiles/`; one folder per experiment via `--out`), holding the
+wavelength, mask, detector distance, `valid_from` (the standard file's modification time, or
+`--valid-from`), q range, Rwp, the widths and the full rietx instrument document. Calibration
+also checks that the Gaussian FWHM² stays positive over the calibrated range.
+
+**R4 — Which profile a pattern gets** (`select_profile`):
+1. Compatible = same wavelength (±0.02 %), same mask file name, same detector distance (±2 mm),
+   all read from the pattern's own header.
+2. Among compatible calibrations: the latest with `valid_from` ≤ the pattern's time. If all were
+   measured after it, the earliest, flagged "AFTER this pattern".
+3. None compatible: the built-in default (`xrdlive/default_instrument.json`: ID31, 80 keV, 725 mm,
+   Soller + DT mask, from the MA7305 CeO₂), flagged with the reason it does not match.
+The choice and the reason are always reported with a fit. Changes within an experiment are handled
+by adding a new calibration: it takes over for every later pattern with the same configuration.
+
+**R5 — Le Bail fit** (`lebail SCAN --frame N --phases Pt,Ir [--q qmin,qmax] [--median n]`):
+the instrument profile and zero shift are held. Stages: scale + background → + cells →
++ Lorentzian size broadening per phase. Reported per phase: a, c (± esd), Scherrer size
+(K = 0.9; "not resolved" when instrument-limited), and Rwp. A sample not at the calibrant position
+shows up as a lattice-parameter offset (the zero shift is not refined).
+
+**R6 — Guard rails for unattended fits.** Cells are bounded to ±2 % of the starting values
+(`phases.json`) and size to ≥ 2 nm. A phase ending on a bound is reported **UNRELIABLE** with the
+reason. Validated: CeO₂ fitted with its own calibration, started 0.2 % off, returns
+a = 5.41166 ± 0.00014 Å (certified 5.41165), reliable.
+
+**R7 — Phases** come from `phases.json` (`space_group` + `asym`, the asymmetric unit). Sticks-only
+phases (turbostratic C) cannot be refined.
+
+Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xraylib); GUI "Refine frame"
+(overlay calc/difference) and "Refine scan" (sequential, warm-started, in a worker thread, with
+per-phase traces vs frame next to the heatmap).
 
 ## 7. Acceptance checks
 
 | Check | Command |
 |---|---|
-| Unit tests (phases, SNIP, parsing, partial writes, mask header) | `python tests/test_core.py` or `python -m pytest -q` |
+| Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4) | `python tests/test_core.py` or `python -m pytest -q` |
+| Calibration and Le Bail (R3, R5, R6), with rietx | `.venv-refine\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |

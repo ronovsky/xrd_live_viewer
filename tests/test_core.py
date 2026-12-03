@@ -148,6 +148,40 @@ def test_mask_from_header():
     assert scanio.mask_from_meta({}) == ""
 
 
+def _prof(name, valid_from, wl=0.15498, mask="/x/maskA.edf", dist=0.725, default=False):
+    from xrdlive.refine import InstrumentProfile
+    return InstrumentProfile(name=name, wavelength_A=wl, mask=mask, distance_m=dist, valid_from=valid_from,
+                             is_default=default)
+
+
+def test_profile_selection_rules():
+    from xrdlive.refine import _from_iso, select_profile
+    meta = {"poni.wavelength": "1.5498e-11", "mask_file": "fabio:///data/maskA.edf", "poni.dist": "0.7251"}
+    profs = [_prof("cal_morning", "2026-12-01T08:00:00"), _prof("cal_evening", "2026-12-01T20:00:00"),
+             _prof("other_mask", "2026-12-01T12:00:00", mask="/x/maskB.edf"),
+             _prof("other_energy", "2026-12-01T13:00:00", wl=0.2066),
+             _prof("default", "", default=True)]
+    p, why = select_profile(profs, meta, _from_iso("2026-12-01T15:00:00"))
+    assert p.name == "cal_morning" and "before" in why          # latest matching one before the scan
+    p, _ = select_profile(profs, meta, _from_iso("2026-12-02T09:00:00"))
+    assert p.name == "cal_evening"
+    p, why = select_profile(profs, meta, _from_iso("2026-12-01T07:00:00"))
+    assert p.name == "cal_morning" and "AFTER" in why           # nothing earlier: earliest, flagged
+    meta2 = dict(meta, mask_file="fabio:///data/maskC.edf")
+    p, why = select_profile(profs, meta2, _from_iso("2026-12-01T15:00:00"))
+    assert p.is_default and "mask" in why                       # no match: default, with the reason
+    meta3 = dict(meta, **{"poni.dist": "0.9"})
+    p, why = select_profile(profs, meta3, _from_iso("2026-12-01T15:00:00"))
+    assert p.is_default and "distance" in why
+
+
+def test_header_styles_wavelength():
+    _, m1 = scanio.parse_xy_bytes(b"# poni.wavelength = 1.5498e-11\n# poni.dist = 0.725\n1 2\n2 3\n")
+    _, m2 = scanio.parse_xy_bytes(b'# {\n#  "dist": 0.725,\n#  "wavelength": 1.5498e-11\n# }\n1 2\n2 3\n')
+    for m in (m1, m2):
+        assert abs(scanio.wavelength_A(m) - 0.15498) < 1e-6 and abs(scanio.detector_distance_m(m) - 0.725) < 1e-9
+
+
 def test_two_theta_conversion():
     arr, md = scanio.parse_xy_bytes(b"# unit = 2th_deg\n# poni.wavelength = 1.5406e-10\n10 1\n20 2\n")
     q = scanio._to_q(arr[:, 0], md)

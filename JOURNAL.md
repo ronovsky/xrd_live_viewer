@@ -4,6 +4,65 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-03 — v0.3.0: rietx Le Bail prototype, per-experiment instrument profiles
+
+**User requirements.** Instrumental parameters must be derived per experiment and can change
+within one. There must be defaults. Calibration is from an integrated CeO₂ `.xye` that carries the
+same header information (energy, mask, geometry) as the sample scans.
+
+**rietx 1.13.0 facts found by testing** (Python 3.14, `.venv-refine`):
+* It refuses 80 keV with anomalous dispersion on ("outside the tabulated 3–70 keV band for Ce").
+  We set `source.dispersion = None` (f = f₀). 80 keV is just above the Ir (76.1) and Pt (78.4 keV)
+  K edges, so this must be fixed before Rietveld weight fractions are trusted. Plan: supply f′/f″
+  per element as `Dispersion.overrides` from xraylib (already installed in the Python 3.12 used for
+  the CeO₂ energy study).
+* Phases built via `Structure.from_cif`; we generate the CIF from `phases.json`
+  (`space_group` + `asym` added to every crystalline phase).
+* Presets `lab_calibrate`/`lab_sample_refine` are Rietveld-only and model lab axial divergence.
+  We instead calibrate in **Le Bail** mode with the standard's cell held (`profile_only`, then
+  `hold("phases.*.cell.*")`). This frees only the instrument: zero, U V W X Y, background.
+* Sample fits use a custom `RefinementPlan` (scale+bg → +cell → +`lor_size`) with
+  `hold(["instrument.profile.*", "instrument.zero_shift"])`.
+* Parameter bounds must be set on the `Structure` **before** `Refinement(...)` is created
+  (it copies the model). Setting them afterwards is silently ignored.
+
+**CeO₂ calibration (this experiment).** No integrated CeO₂ was in the project, only images
+(`00_ceria/00_ceria_with_Soller/00_ceria_with_Soller.h5`, scan 1.1). I integrated it with
+pyFAI 2026.9.0 (Python 3.12), using `20261201_json_withSoller_DT.json` + the DT mask, 5000 pts, q,
+polarization 0.97, solid angle, Poisson errors. The header was written in beamline style
+(copied from a scan with the same configuration):
+`00_ceria/integrated/00_ceria_with_Soller_DT_0001_p4_lima1_0000.xye`.
+Calibration on q 1.5–12 Å⁻¹: Rwp 0.100, 0.6 s, U −0.0151, V 0.0098, W 3.6e-5, X 0.0062,
+Y −0.0226 (deg-based TCHZ), zero −0.0043°. With intensities instead (`lab_calibrate`, Rietveld)
+Rwp was 0.147 and Ce B went negative. The misfit is intensity only (grain statistics/absorption),
+which is why calibration is done in Le Bail mode. Negative U with positive V is a U/V correlation
+at the small angles of 80 keV; the Gaussian FWHM² stays positive over the range (checked on save).
+This calibration is also the **built-in default** (`xrdlive/default_instrument.json`).
+
+**Self-check.** CeO₂ Le Bail with that profile, cell free and started 0.2 % off:
+a = 5.41166 ± 0.00014 Å vs certified 5.41165, no size broadening, 0.5 s.
+
+**Sample tests: no clean catalyst frame found yet.**
+* 0178 frame 14: dominated by coarse-grained α-Ti (101) etc. Pt/Ir ran away. Frames must be
+  chosen with Pt/Ir (220), which no Ti line overlaps, not (111).
+* 0160 frame 42 (ex-situ MEA): no crystalline Pt/Ir above noise.
+* 0178 frame 98: many sharp peaks matching none of the loaded phases (q ≈ 2.72, 3.55, 4.15, 4.95,
+  6.5 Å⁻¹): some other cell component. **Open question for the user.**
+* 0163 frame 60 and 0181 frame 80 (catalyst-layer frames of the earlier 220 analysis), q 4.3–4.9,
+  7-point median filter: Pt/Ir (220) not resolvable from the structured background. Without bounds
+  Pt drifted +2.9 % and the peaks broadened to 3–4 nm to fit background. Hence the **guard rails**
+  (CONTRACT R6): cells ±2 %, size ≥ 2 nm, a phase on a bound is flagged UNRELIABLE. With them,
+  0181/80 is correctly reported unreliable for both phases, and CeO₂ is still reliable.
+
+**Profile selection** (CONTRACT R4) is unit-tested: latest matching calibration before the
+pattern, otherwise earliest after (flagged), otherwise default (flagged with the mismatch:
+wavelength, mask or distance).
+
+**Next.** (1) The user names frames with clear Pt/Ir/IrO₂ and identifies the unknown phase.
+(2) f′/f″ overrides from xraylib, then Rietveld weight fractions. (3) GUI: "Refine frame"
+overlay, "Refine scan" sequential in a worker thread, traces vs frame. (4) Check whether
+rietx-kernels has a wheel for Python 3.15 (beamline PC); otherwise `RIETX_COMPILED=0`.
+
 ## 2026-12-03 — v0.2.0: IrO₂ hollandite phase; hkl labels
 
 * **IrO₂ hollandite** added (off by default, colour dark gold). Literature: K_xIrO₂ (x ≈ 0.25) is

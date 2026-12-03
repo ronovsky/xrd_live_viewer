@@ -114,6 +114,34 @@ def _zip_sources(entry: os.DirEntry, zip_cache: dict) -> List[ScanSource]:
     return out
 
 
+def wavelength_A(meta: dict) -> Optional[float]:
+    """Wavelength in Å from a pyFAI header ('poni.wavelength = …' or a JSON '"wavelength": …' block)."""
+    for k in ("poni.wavelength", "wavelength"):
+        v = meta.get(k)
+        if v not in (None, "", "None"):
+            try:
+                w = float(v)
+                return w * 1e10 if w < 1e-6 else w  # metres -> Å
+            except ValueError:
+                pass
+    raw = meta.get("_header", "")
+    m = re.search(r'"wavelength"\s*:\s*([0-9.eE+-]+)', raw)
+    if m:
+        w = float(m.group(1))
+        return w * 1e10 if w < 1e-6 else w
+    return None
+
+
+def detector_distance_m(meta: dict) -> Optional[float]:
+    for k in ("poni.dist", "dist"):
+        try:
+            return float(meta[k])
+        except (KeyError, ValueError):
+            pass
+    m = re.search(r'"dist"\s*:\s*([0-9.eE+-]+)', meta.get("_header", ""))
+    return float(m.group(1)) if m else None
+
+
 def mask_from_meta(meta: dict) -> str:
     """Mask file named in a pyFAI header ('none' if integrated without a mask, '' if unknown)."""
     if "mask_file" not in meta:
@@ -228,17 +256,20 @@ def parse_xy_bytes(b: bytes) -> Tuple[np.ndarray, dict]:
     """Parse a pyFAI-style text pattern: '# key = value' header + whitespace columns."""
     meta = {}
     data_lines = []
+    header = []
     for line in b.splitlines():
         s = line.strip()
         if not s:
             continue
         if s[:1] in (b"#", b"!", b";"):
             t = s[1:].decode("latin-1", "replace")
+            header.append(t)
             if "=" in t:
                 k, v = t.split("=", 1)
                 meta[k.strip()] = v.strip()
             continue
         data_lines.append(s)
+    meta["_header"] = "\n".join(header)
     if not data_lines:
         raise ValueError("no data")
     ncol = len(data_lines[0].split())
@@ -255,7 +286,7 @@ def _to_q(x: np.ndarray, meta: dict) -> np.ndarray:
     if unit.startswith("q_nm"):
         return x / 10.0
     if unit.startswith("2th"):
-        wl = float(meta.get("poni.wavelength", meta.get("wavelength", "nan"))) * 1e10  # m -> Å
+        wl = wavelength_A(meta) or float("nan")
         if not np.isfinite(wl):
             raise ValueError("2theta data without wavelength in header")
         tth = np.deg2rad(x) if "deg" in unit else x

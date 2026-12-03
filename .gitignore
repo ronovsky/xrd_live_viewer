@@ -7,3 +7,6 @@ __pycache__/
 *.h5
 *.edf
 shots/
+.venv-refine/
+instrument_profiles/
+.rietx/

@@ -1,0 +1,175 @@
+{
+ "xrdlive_instrument_profile": 1,
+ "name": "default_ID31_80keV_725mm_SollerDT",
+ "wavelength_A": 0.15498024804150032,
+ "mask": "/data/visitor/ma7305/id31/20261201/PROCESSED_DATA/calibration/20261201_mask_with_Soller_DT.edf",
+ "distance_m": 0.7251256078,
+ "valid_from": "",
+ "standard": "CeO2 (NIST SRM 674b, a = 5.411651 \u00c5)",
+ "source_file": "MA7305 (ID31, 2026-12-01): 00_ceria_with_Soller scan 1.1, integrated with 20261201_json_withSoller_DT.json + 20261201_mask_with_Soller_DT.edf (pyFAI 2026.9.0, 5000 pts)",
+ "q_range": [
+  1.5,
+  12.0
+ ],
+ "rwp": 0.09972750272127408,
+ "widths": {
+  "u": -0.01507260536745686,
+  "v": 0.009810031230940399,
+  "w": 3.6457179584172504e-05,
+  "x": 0.006207842382524977,
+  "y": -0.022636444653121958,
+  "zero": -0.004307691494051221
+ },
+ "notes": "Built-in fallback, used when no calibration of the current experiment matches. Widths valid only for 80 keV, ~725 mm, Pilatus4 CdTe with Soller slits.",
+ "rietx": {
+  "instrument_profile": "1",
+  "schema_version": "0.62",
+  "created_utc": "2026-12-03T13:46:14Z",
+  "instrument": {
+   "source": {
+    "kind": "xray_cw",
+    "lines": [
+     {
+      "wavelength": {
+       "value": 0.15498024804150032,
+       "vary": false,
+       "min": 0.001,
+       "max": Infinity,
+       "unit": "A",
+       "stderr": null
+      },
+      "weight": {
+       "value": 1.0,
+       "vary": false,
+       "min": 0.0,
+       "max": Infinity,
+       "unit": null,
+       "stderr": null
+      }
+     }
+    ],
+    "polarization": {
+     "value": 1.0,
+     "vary": false,
+     "min": 0.0,
+     "max": 1.0,
+     "unit": null,
+     "stderr": null
+    },
+    "kbeta": null,
+    "dispersion": null,
+    "harmonics": []
+   },
+   "geometry": {
+    "kind": "debye_scherrer",
+    "goniometer_radius_mm": null,
+    "surface_roughness": null,
+    "sample_displacement": {
+     "value": 0.0,
+     "vary": false,
+     "min": -Infinity,
+     "max": Infinity,
+     "unit": "mm",
+     "stderr": null
+    },
+    "sample_transparency": {
+     "value": 0.0,
+     "vary": false,
+     "min": 0.0,
+     "max": Infinity,
+     "unit": null,
+     "stderr": null
+    },
+    "capillary_offset_along_beam": {
+     "value": 0.0,
+     "vary": false,
+     "min": -Infinity,
+     "max": Infinity,
+     "unit": "mm",
+     "stderr": null
+    },
+    "capillary_offset_across_beam": {
+     "value": 0.0,
+     "vary": false,
+     "min": -Infinity,
+     "max": Infinity,
+     "unit": "mm",
+     "stderr": null
+    },
+    "axial_sl": {
+     "value": 0.0,
+     "vary": false,
+     "min": 0.0,
+     "max": Infinity,
+     "unit": null,
+     "stderr": null
+    },
+    "axial_hl": {
+     "value": 0.0,
+     "vary": false,
+     "min": 0.0,
+     "max": Infinity,
+     "unit": null,
+     "stderr": null
+    },
+    "mu_r": null,
+    "capillary_radius_mm": null,
+    "mu_t": null,
+    "thickness_mm": null,
+    "packing_fraction": 0.6
+   },
+   "zero_shift": {
+    "value": -0.004307691494051221,
+    "vary": false,
+    "min": -Infinity,
+    "max": Infinity,
+    "unit": "deg",
+    "stderr": 0.00010173502358933295
+   },
+   "profile": {
+    "shape": "tchz_pv",
+    "u": {
+     "value": -0.01507260536745686,
+     "vary": false,
+     "min": -32400.0,
+     "max": 32400.0,
+     "unit": "deg^2",
+     "stderr": 0.010472401204931994
+    },
+    "v": {
+     "value": 0.009810031230940399,
+     "vary": false,
+     "min": -32400.0,
+     "max": 32400.0,
+     "unit": "deg^2",
+     "stderr": 0.0014439095328805875
+    },
+    "w": {
+     "value": 3.6457179584172504e-05,
+     "vary": false,
+     "min": 1e-08,
+     "max": 32400.0,
+     "unit": "deg^2",
+     "stderr": 4.6881679208799054e-05
+    },
+    "x": {
+     "value": 0.006207842382524977,
+     "vary": false,
+     "min": 0.0,
+     "max": 180.0,
+     "unit": "deg",
+     "stderr": 0.0007316423539021378
+    },
+    "y": {
+     "value": -0.022636444653121958,
+     "vary": false,
+     "min": -180.0,
+     "max": 180.0,
+     "unit": "deg",
+     "stderr": 0.010406167210059433
+    }
+   },
+   "peak_equations": []
+  }
+ }
+}

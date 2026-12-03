@@ -54,6 +54,37 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Integration mask | shown next to the scan name and in the *Mask* column; turns red if a scan mixes masks |
 | Colour scale | drag the levels in the histogram to the right of the heatmap |
 
+## Phase fitting with rietx (optional, command line)
+
+Needs Python 3.11 or newer. Install once, into a separate `.venv-refine`:
+
+```powershell
+.\install_refine.bat
+```
+
+**1. Calibrate the instrument** from an integrated CeO₂ pattern of this experiment. Its header
+provides the energy, mask and distance. Do this again whenever the setup changes.
+
+```powershell
+.venv-refine\Scripts\python -m xrdlive.refine calibrate "\\path\to\CeO2_0000.xye" --plot --out "\\path\to\experiment\instrument_profiles"
+```
+
+**2. Check which calibration a scan will use.** It must match the scan's wavelength, mask and
+distance, and be the latest one measured before the scan; otherwise a built-in default is used,
+with the reason printed.
+
+```powershell
+.venv-refine\Scripts\python -m xrdlive.refine profiles --profiles "\\path\to\experiment\instrument_profiles" --for "\\path\to\scan.zip"
+```
+
+**3. Le Bail fit of one frame.** Results flagged UNRELIABLE hit the ±2 % cell or 2 nm size limits.
+
+```powershell
+.venv-refine\Scripts\python -m xrdlive.refine lebail "\\path\to\scan.zip" --frame 80 --phases Pt,Ir --q 4.3,5.6 --median 7 --plot fit.png --profiles "\\path\to\experiment\instrument_profiles"
+```
+
+Details: [CONTRACT.md §6](CONTRACT.md).
+
 ## Update
 
 ```powershell

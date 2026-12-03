@@ -1,0 +1,4 @@
+# Optional: phase refinement (Le Bail / Rietveld) with rietx. Needs Python >= 3.11.
+rietx>=1.13
+scipy>=1.11
+matplotlib>=3.8
