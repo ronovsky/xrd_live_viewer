@@ -4,6 +4,31 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-03 — clarifications from the user; Rietx assessed
+
+* **Data at the beamline arrive as both loose `.xye` and `.zip`.** Both were already supported
+  (B2: when a scan exists in both forms, the copy with more frames wins and a tie goes to the folder).
+  Nothing changed.
+* **"Rietx" = rietx.org** (`pip install rietx`, MIT, github.com/yue-here/rietx). Facts relevant
+  to us, from its docs:
+  * Python ≥ 3.11 and a compiled kernel wheel for Windows x64. Dependencies: numpy, scipy,
+    pydantic, gemmi, spglib, matplotlib.
+  * Rietveld, Le Bail and Pawley through `Refinement.fit(data, mode=...)`. Sequential fits that
+    warm-start from the previous pattern (`refine_sequential`) suit our frame series.
+  * **The x axis must be 2θ (deg) or TOF.** A q-axis `.xye` with no unit line would be silently
+    read as 2θ. So we will hand it a `rx.PatternData(two_theta=..., intensity=..., sigma=...)`
+    built in memory, with 2θ = 2·asin(qλ/4π) and λ = 0.154980 Å (from the pyFAI header), and
+    `rx.Instrument.debye_scherrer(wavelength=λ)`. We will never pass it our files directly.
+  * Structures come from CIF (gemmi). We need CIFs for Pt, Ir, IrO₂ and the Ti/C phases (COD), or
+    must build `Structure` objects from `phases.json`.
+  * Published timings are 0.4–9 s per fit. That is fine on demand for one frame, but too slow
+    per frame while sliding. Plan: run in a worker thread, on demand (current frame) or as a
+    background sequential run over the scan.
+  * To check after install: the exact `mode="lebail"` string, the `refine_sequential` signature,
+    and whether the kernels are thread-safe.
+* Next: add an optional `requirements-refine.txt` (rietx) and `xrdlive/refine.py` as sketched in
+  CONTRACT §6. The viewer itself keeps working without rietx and with Python 3.10.
+
 ## 2026-12-03 — v0.1.0, first version
 
 **Goal.** Replace the one-off static Plotly HTML files made earlier in the MA7305

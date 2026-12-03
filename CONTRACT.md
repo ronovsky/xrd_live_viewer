@@ -109,6 +109,7 @@ stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
 * No reading of raw detector images or HDF5/NeXus integration results.
 * No re-integration, no calibration.
 * No fitting/refinement yet (see §6).
+* (Clarified) Data arrive both as loose `.xye` and as `.zip`; both are first-class inputs (§2, B2).
 * No editing of phases inside the GUI (edit `phases.json`, press *Reload*).
 
 ## 6. Planned extension: fast phase estimation (Le Bail / Rietveld)
@@ -121,9 +122,13 @@ Not implemented. Intended shape, so the current code stays compatible:
   Rwp, and the calculated pattern.
 * Runs in a worker thread on the current frame or on all frames of a scan; results shown as
   an overlay (calc, difference) and as per-phase traces vs frame next to the heatmap.
-* Phase inputs come from the same `phases.json` (cell + atoms are already there).
-  The engine (the tool referred to as "Rietx" in the request, or GSAS-II scriptable / a custom
-  numpy Le Bail) is still to be chosen — see JOURNAL.
+* Engine: **rietx** (rietx.org, `pip install rietx`, MIT; needs Python ≥ 3.11). It is an optional
+  dependency: the viewer must still start and work without it, and refinement controls are disabled
+  when it is not installed.
+* rietx accepts only 2θ/TOF axes, so data are passed in memory as 2θ
+  (2θ = 2·asin(qλ/4π), λ from the pyFAI header) with a Debye–Scherrer instrument at the same λ.
+  Our files are never handed to its file reader.
+* Phases come from CIFs or are built from `phases.json` (cell and atoms are already there).
 
 ## 7. Acceptance checks
 
