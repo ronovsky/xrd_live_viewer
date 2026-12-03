@@ -4,6 +4,18 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-03 — v0.5.1: CeO₂ reference phase
+
+* Added at the request of the user: fluorite Fm-3m, a = 5.411651 Å (NIST SRM 674b, the calibrant value
+  used by `refine.py`). Ce at 4a, O at 8c. Off by default.
+* Added Cromer–Mann coefficients for Ce (Int. Tables C 6.1.1.4).
+* Computed sticks (q, I_rel): 111 2.011 (100), 200 2.322 (30), 220 3.284 (61), 311 3.851 (52),
+  222 4.022 (10), 400 4.644 (10), 331 5.061 (22). The 200 line is weak because Ce and O scatter
+  out of phase there.
+* Has `space_group` and `asym`, so it can be ticked in the Le Bail fit list: for example, to check a
+  CeO₂ pattern with its own calibration, or CeO₂ contamination.
+* Test `test_ceo2`; 17 tests pass.
+
 ## 2026-12-03 — v0.5.0: polymer reference phases
 
 **Request.** Add Kapton, PEEK, PTFE and some other polymers.

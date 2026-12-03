@@ -6,7 +6,7 @@ Watches an experiment folder and shows new azimuthally integrated XRD scans
 * the 1D pattern of one frame, chosen with a slider, with the y-axis fitted to the
   visible q window, so a changing background never pushes the curve off-screen;
 * a frame × q heatmap next to it (click it to jump to a frame);
-* toggleable, hkl-labelled reference lines and a stick strip for Pt, Ir, IrO₂ (rutile and hollandite), Ti phases
+* toggleable, hkl-labelled reference lines and a stick strip for CeO₂, Pt, Ir, IrO₂ (rutile and hollandite), Ti phases
   (α, β, TiO₂ rutile and anatase, TiH₂) carbon (graphite, diamond, turbostratic C) and polymers (Kapton, PEEK, PTFE, Nafion, PVDF, PE, PP).
 
 See [CONTRACT.md](CONTRACT.md) for exact behaviour and [JOURNAL.md](JOURNAL.md) for

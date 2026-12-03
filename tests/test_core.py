@@ -41,6 +41,14 @@ def test_rutile_strongest():
     assert max(r.values(), key=lambda x: x.rel).hkl == "110"
 
 
+def test_ceo2():
+    r = _refl("CeO2")
+    top = sorted(r.values(), key=lambda x: -x.rel)
+    assert top[0].hkl == "111" and abs(top[0].q - 2 * np.pi * np.sqrt(3) / 5.411651) < 2e-3
+    assert "100" not in r and "110" not in r
+    assert 15 < r["200"].rel < 50 and 30 < r["220"].rel < 80   # fluorite: 200 weak (Ce − 2O), 220 strong
+
+
 def test_polymers():
     pe = _refl("PE")
     top = sorted(pe.values(), key=lambda x: -x.rel)
