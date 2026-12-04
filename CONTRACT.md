@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.9.0** (2026-12-04)
+Version covered: **0.10.0** (2026-12-04)
 
 ---
 
@@ -41,8 +41,13 @@ notifications) is used on purpose: it also works on SMB/NFS shares.
 next to its extracted folder), the copy with more frames wins; on a tie the loose
 folder wins because it can still grow.
 
-**B3 — Scan list.** Newest first (by file modification time), with frame count,
-time and source type. Clicking opens a scan.
+**B3 — Scan list.** Columns: scan name, scan number (*No.*, the number in the name), frame count,
+modification time, source type, mask. Newest first by default. Clicking opens a scan. Columns are
+user-adjustable: drag an edge to resize, drag a header to move the column, click a header to sort
+(*No.*, *Frames* and *Modified* sort numerically/by time), right-click the header to hide or show
+columns, *Fit columns to contents* or *Reset columns*. Widths, order, hidden columns and the sort are
+kept when the folder poll refreshes the list and between sessions; columns are fitted to their
+contents only the first time.
 
 **B4 — Auto-open newest.** With *Auto-open newest scan* on, a scan that appears
 after start-up is opened automatically. At start-up, the newest scan is opened.
@@ -184,6 +189,50 @@ any number of scans:
 * **Not saved.** Pinned frames are not kept between sessions (the averaging window and the automatic
   rule are).
 
+**B16 — Peak fit and analysis window.** *Peak fit — FWHM / amplitude vs scan…* (key F) opens a
+separate window. It stays alive when closed, so automatic fits continue in the background.
+* **Model.** One Gaussian A·exp(−(q−q₀)²/2s²) on a straight background in the q range. The background is
+  fixed beforehand: the line through (mean q, mean I) of the first *n* and the last *n* points of the
+  range (*background end points*, default 5), so single noisy end points do not tilt it. A, q₀, s are
+  fitted by Levenberg–Marquardt (numpy). Reported: centre q₀, FWHM = 2√(2 ln 2)·s, amplitude A (height
+  above the background), area A·s·√(2π), each with a 1σ error from the covariance scaled by the reduced
+  χ² (the background's own uncertainty is not included), and χ²ᵣ.
+* **Status.** "ok" only if the fit converged, A > 0, the centre lies in the range, FWHM ≥ 3 point
+  spacings and ≤ 2 × range, and A > 3 × its error; otherwise a reason ("no peak …", "no significant
+  peak …", "peak narrower than 3 points (noise?)", "peak centre outside the range", "too few points").
+  Fits that are not ok are greyed in the table and left out of the plots unless *also failed /
+  insignificant fits* is ticked (hollow symbols).
+* **q range.** Two fields (typed), synced with an orange region in the pattern (drag it or its edges);
+  *= view* takes the visible q window, *= norm. range* copies the B8 peak range. The region is shown
+  while the window is open.
+* **Data fitted.** *raw intensity (averaged frames)* (default: the gap-filled mean of the frames, as
+  measured; independent of the display) or *as displayed* (after B8 background and normalization,
+  no log).
+* **Current frame.** With *show the fit of the current frame* the shown (B6a-averaged) frame is fitted
+  on every change and the model and its background line are drawn over the pattern (scaled by the
+  normalization factor when raw intensity is fitted; not drawn over SNIP-subtracted data in raw mode).
+  The result is printed in the window.
+* **Targets.** *fit all pinned frames* fits every frame of the B15 list (with its averaging window),
+  including automatic pins, as their data arrive. *Frames of many scans*: frames (`15`, `0, 50, -1`)
+  with an averaging window −m/+p (*= current* takes the current frame and the B6a window) and a scan
+  filter (as in B15; empty = all scans): *Fit these scans* reads only those frames (backend thread) and
+  fits them. *fit every new scan automatically* applies the same frames and window to each scan that
+  appears while the viewer runs; frames not measured yet are fitted when they arrive (partial windows
+  are fitted and marked "partial", then refitted when complete). A frame set present both as a pin and
+  as a scan fit is listed once. Up to 3000 scan fits; *Clear scan fits* / right-click removes them.
+* **Plots.** Amplitude (or area), FWHM and (optional) centre against the scan number, with ±1σ error
+  bars, one series per frame window ("frame 15 (−2/+3)"), x axes linked. Hover shows scan and frame;
+  clicking a point opens that scan at that frame.
+* **Table.** Scan, No., frames, from (pin / scan), centre, FWHM, amplitude, area with errors, χ²ᵣ, status.
+  Columns are adjustable as in B3 (resize, move, sort numerically, hide; remembered). Double-click
+  goes to the frame. *Export table…* writes all rows as tab-separated text with a header stating the
+  range, end points and data fitted.
+* **Refitting.** Changing the range (on drag end), end points or data fitted refits everything; with
+  *as displayed*, so does changing B8. Fitting only happens while the window is shown; data for scan
+  fits are collected also while it is closed.
+* **Saved.** Range, end points, options, frames/window/filter, the automatic rule, window geometry and
+  column layout. The fitted results themselves are not kept between sessions.
+
 **B12 — Persistence.** Folder, options, enabled phases, q range and window layout are
 stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
 
@@ -297,9 +346,10 @@ Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xrayl
 
 | Check | Command |
 |---|---|
-| Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM) | `python tests/test_core.py` or `python -m pytest -q` |
+| Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM, peak normalization, Gaussian peak fit B16, scan-number sort) | `python tests/test_core.py` or `python -m pytest -q` |
 | Calibration and Le Bail (R3, R5, R6), with rietx | `.venv-refine\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
 | Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
+| Scan list columns B3 (No. column, resize/move/hide/sort, kept over polls and restarts) and peak fit B16 (range typed and dragged, current-frame overlay in raw / displayed modes, pins, frames of all scans with a window, end-point count, automatic fit of a new scan, plots with error bars vs scan number, go-to, table sorting, export, settings) | `python tools/fit_test.py <folder with ≥ 2 scans> [q0 q1 scan-no]` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |

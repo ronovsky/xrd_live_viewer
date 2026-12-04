@@ -17,8 +17,10 @@ from . import __version__
 from . import phases as ph
 from . import processing as proc
 from . import scanio
-from .compare import ComparePanel
+from .compare import ComparePanel, scan_no
 from .refine_panel import RefinePanel
+from .fitwin import FitWindow
+from .widgets import SORT_ROLE, SortTreeItem, adjustable_columns, fit_columns, save_columns
 
 pg.setConfigOptions(imageAxisOrder="row-major", antialias=False, background="w", foreground="k")
 
@@ -211,6 +213,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._restore_settings(folder, poll_s, depth)
         self._load_phases()
         self._start_backend()
+        if self.settings.value("fit_open", False, bool):
+            QTimer.singleShot(0, self.fitwin.open)
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self):
@@ -373,11 +377,12 @@ class MainWindow(QtWidgets.QMainWindow):
         pl.addWidget(g)
 
         self.tree = QtWidgets.QTreeWidget()
-        self.tree.setHeaderLabels(["Scan", "Frames", "Modified", "Source", "Mask"])
+        self.tree.setHeaderLabels(["Scan", "No.", "Frames", "Modified", "Source", "Mask"])
         self.tree.setRootIsDecorated(False)
         self.tree.setAlternatingRowColors(True)
-        self.tree.setSortingEnabled(False)
-        self.tree.header().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        self.tree.sortByColumn(3, Qt.DescendingOrder)   # newest first
+        self.tree.setSortingEnabled(True)
+        self._tree_cols_set = adjustable_columns(self.tree, self.settings, "tree_cols")
         self.tree.setMinimumHeight(180)
         pl.addWidget(self.tree, 2)
 
@@ -433,6 +438,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.compare = ComparePanel(self)
         pl.addWidget(self.compare)
+        self.fitwin = FitWindow(self)
+        self.btn_fitwin = QtWidgets.QPushButton("Peak fit — FWHM / amplitude vs scan… (F)")
+        self.btn_fitwin.setToolTip("Open the analysis window: fit one peak (Gaussian on a linear background) "
+                                   "in pinned frames or in chosen frames of many scans, also automatically "
+                                   "for every new scan, and plot FWHM and amplitude against the scan number")
+        self.btn_fitwin.clicked.connect(lambda: self.fitwin.open())
+        pl.addWidget(self.btn_fitwin)
 
         g = QtWidgets.QGroupBox("Reference phases")
         self.phase_layout = QtWidgets.QGridLayout(g)
@@ -535,7 +547,8 @@ class MainWindow(QtWidgets.QMainWindow):
                         (Qt.Key_Home, lambda: self.set_frame(0)),
                         (Qt.Key_End, lambda: self.set_frame(10 ** 9)),
                         (Qt.Key_Space, lambda: self.btn_play.toggle()),
-                        (Qt.Key_P, lambda: self.compare.pin_current())):
+                        (Qt.Key_P, lambda: self.compare.pin_current()),
+                        (Qt.Key_F, lambda: self.fitwin.open())):
             sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
             sc.activated.connect(fn)
 
@@ -609,6 +622,8 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("geometry", self.saveGeometry())
         s.setValue("winstate", self.saveState())
         s.setValue("split", self.split.saveState())
+        save_columns(self.tree, s)
+        self.fitwin.save_settings()
         self.refine_panel.save_settings()
 
     def closeEvent(self, ev):
@@ -658,6 +673,7 @@ class MainWindow(QtWidgets.QMainWindow):
     @Slot(object)
     def _frames_fetched(self, results):
         self.compare.on_fetched(results)
+        self.fitwin.on_fetched(results)
 
     @Slot(float, float)
     def _polled(self, t, dt):
@@ -671,24 +687,33 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sources = srcs
         order = sorted(srcs.values(), key=lambda s: s.mtime, reverse=True)
         self.tree.blockSignals(True)
+        self.tree.setSortingEnabled(False)
         self.tree.clear()
         sel_item = None
         for s in order:
-            it = QtWidgets.QTreeWidgetItem([
-                s.key, str(s.n_frames),
+            no = scan_no(s.key)
+            it = SortTreeItem([
+                s.key, no, str(s.n_frames),
                 time.strftime("%m-%d %H:%M:%S", time.localtime(s.mtime)),
                 "zip" if s.kind == "zip" else "folder",
                 scanio.mask_basename(s.mask) or "?",
             ])
-            it.setToolTip(4, s.mask or "mask not found in header")
+            it.setToolTip(5, s.mask or "mask not found in header")
             it.setData(0, Qt.UserRole, s.key)
             it.setToolTip(0, s.path)
+            if no.isdigit():
+                it.setData(1, SORT_ROLE, int(no))
+            it.setData(2, SORT_ROLE, s.n_frames)
+            it.setData(3, SORT_ROLE, s.mtime)
             it.setTextAlignment(1, Qt.AlignRight)
+            it.setTextAlignment(2, Qt.AlignRight)
             self.tree.addTopLevelItem(it)
             if s.key == self.current_key:
                 sel_item = it
-        for c in (1, 2, 3, 4):
-            self.tree.resizeColumnToContents(c)
+        self.tree.setSortingEnabled(True)
+        if order and not self._tree_cols_set:
+            fit_columns(self.tree)   # first time only: afterwards the user's widths are kept
+            self._tree_cols_set = True
         if sel_item is not None:
             sel_item.setSelected(True)
             f = sel_item.font(0)
@@ -698,6 +723,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         new_keys = set(srcs) - old_keys
         self.compare.sources_changed(srcs, set() if self._first_sources else new_keys)
+        self.fitwin.sources_changed(srcs, set() if self._first_sources else new_keys)
         if order:
             newest = order[0].key
             if self.current_key is None or self.current_key not in srcs:
@@ -750,6 +776,7 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.set_frame(min(self.frame, nf - 1), force=True)
         self.compare.scan_updated(scan)
+        self.fitwin.scan_updated(scan)
 
     # ------------------------------------------------------------------ processing
     def _filled(self):
@@ -1056,6 +1083,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._show_mask()
         self.refine_panel.update_active()
         self.refine_panel.show_overlay()
+        self.fitwin.update_current()
         self._auto_y()
 
     def _show_mask(self):

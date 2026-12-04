@@ -288,7 +288,82 @@ class ApplyDialog(QtWidgets.QDialog):
 
 
 # =========================================================================== panel
-class ComparePanel(QtWidgets.QGroupBox):
+class FrameFetcher:
+    """Mixin: keeps the data of a list of Pinned (`self.pins`) filled. Frames of the open scan come
+    from memory, others from the backend thread; windows not complete yet are completed as the
+    scans grow. Hooks: `_target_changed(p)` after a pin got data or state, `_batch_done()`."""
+
+    win = None
+    pins: List[Pinned]
+
+    def _target_changed(self, p: Pinned):
+        pass
+
+    def _batch_done(self):
+        pass
+
+    def _fill(self, pins: List[Pinned]):
+        """Get the data of these pins: from memory for the open scan, else from the backend."""
+        w = self.win
+        jobs = []
+        for p in pins:
+            if w.scan is not None and p.key == w.scan.key:
+                self._compute_local(p)
+            else:
+                p.pending = True
+                jobs.append(dict(id=p.id, gen=p.gen, key=p.key, frame=p.frame, lo=p.want_lo, hi=p.want_hi))
+                self._target_changed(p)
+        if jobs:
+            w.sigFetch.emit(jobs)
+        self._batch_done()
+
+    def _compute_local(self, p: Pinned):
+        sc = self.win.scan
+        F = self.win._filled()
+        n = sc.n_frames
+        lo, hi = p.want_lo, min(p.want_hi, n - 1)
+        if lo <= hi:
+            c = p.frame if p.frame < n else lo
+            p.set_data(sc.q, F[lo:hi + 1].mean(axis=0), lo, hi, hi - lo + 1, n, sc.frame_idx[c])
+        p.n_frames = n
+        p.pending = False
+        self._target_changed(p)
+
+    def on_fetched(self, results):
+        """Backend results (GUI thread)."""
+        byid = {p.id: p for p in self.pins}
+        for r in results:
+            p = byid.get(r["id"])
+            if p is None or r["gen"] != p.gen:
+                continue
+            p.pending = False
+            p.n_frames = max(p.n_frames, int(r.get("n_frames", 0)))
+            if r.get("ok"):
+                if p.q is None or r["n"] >= p.n:
+                    p.set_data(r["q"], r["I"], r["lo"], r["hi"], r["n"], r["n_frames"], r.get("frame_idx"))
+            elif r.get("error"):
+                p.error = r["error"]
+            self._target_changed(p)
+        self._batch_done()
+
+    def complete_growing(self, srcs: Dict):
+        """Folder poll found changes: complete growing pins of other scans."""
+        cur = self.win.scan.key if self.win.scan is not None else None
+        todo = [p for p in self.pins if not p.complete and not p.pending and p.key != cur
+                and p.key in srcs and srcs[p.key].n_frames > p.n_frames]
+        if todo:
+            self._fill(todo)
+
+    def scan_updated(self, scan):
+        """The open scan was (re)loaded: complete its pins that still miss frames."""
+        todo = [p for p in self.pins if p.key == scan.key and (not p.complete or p.n_frames == 0)]
+        for p in todo:
+            self._compute_local(p)
+        if todo:
+            self._batch_done()
+
+
+class ComparePanel(QtWidgets.QGroupBox, FrameFetcher):
     """Group box in the control dock of MainWindow `win`; draws in win.p1 and win.p3."""
 
     def __init__(self, win):
@@ -422,67 +497,17 @@ class ComparePanel(QtWidgets.QGroupBox):
         it.setToolTip(tip)
         self.list.blockSignals(False)
 
-    def _fill(self, pins: List[Pinned]):
-        """Get the data of these pins: from memory for the open scan, else from the backend."""
-        w = self.win
-        jobs = []
-        for p in pins:
-            if w.scan is not None and p.key == w.scan.key:
-                self._compute_local(p)
-            else:
-                p.pending = True
-                jobs.append(dict(id=p.id, gen=p.gen, key=p.key, frame=p.frame, lo=p.want_lo, hi=p.want_hi))
-                self._update_item(p)
-        if jobs:
-            w.sigFetch.emit(jobs)
-        w._auto_y_full()
-
-    def _compute_local(self, p: Pinned):
-        sc = self.win.scan
-        F = self.win._filled()
-        n = sc.n_frames
-        lo, hi = p.want_lo, min(p.want_hi, n - 1)
-        if lo <= hi:
-            c = p.frame if p.frame < n else lo
-            p.set_data(sc.q, F[lo:hi + 1].mean(axis=0), lo, hi, hi - lo + 1, n, sc.frame_idx[c])
-        p.n_frames = n
-        p.pending = False
+    def _target_changed(self, p: Pinned):
         self._update_item(p)
 
-    def on_fetched(self, results):
-        """Backend results (GUI thread)."""
-        byid = {p.id: p for p in self.pins}
-        for r in results:
-            p = byid.get(r["id"])
-            if p is None or r["gen"] != p.gen:
-                continue
-            p.pending = False
-            p.n_frames = max(p.n_frames, int(r.get("n_frames", 0)))
-            if r.get("ok"):
-                if p.q is None or r["n"] >= p.n:
-                    p.set_data(r["q"], r["I"], r["lo"], r["hi"], r["n"], r["n_frames"], r.get("frame_idx"))
-            elif r.get("error"):
-                p.error = r["error"]
-            self._update_item(p)
+    def _batch_done(self):
         self.win._auto_y_full()
 
     def sources_changed(self, srcs: Dict, new_keys):
         """Folder poll found changes: complete growing pins of other scans; auto-pin new scans."""
-        cur = self.win.scan.key if self.win.scan is not None else None
-        todo = [p for p in self.pins if not p.complete and not p.pending and p.key != cur
-                and p.key in srcs and srcs[p.key].n_frames > p.n_frames]
-        if todo:
-            self._fill(todo)
+        self.complete_growing(srcs)
         if new_keys and self.auto.get("on") and self.auto.get("frames"):
             self._auto_pin(sorted(new_keys, key=lambda k: srcs[k].mtime))
-
-    def scan_updated(self, scan):
-        """The open scan was (re)loaded: complete its pins that still miss frames."""
-        todo = [p for p in self.pins if p.key == scan.key and (not p.complete or p.n_frames == 0)]
-        for p in todo:
-            self._compute_local(p)
-        if todo:
-            self.win._auto_y_full()
 
     def pin_current(self):
         w = self.win
@@ -711,6 +736,9 @@ class ComparePanel(QtWidgets.QGroupBox):
             self.legend.setVisible(True)
         else:
             self.legend.setVisible(False)
+        fw = getattr(w, "fitwin", None)
+        if fw is not None:
+            fw.schedule()   # pinned frames may have changed
         # heatmap: mark pinned frames of the open scan (band = averaged frames)
         for m in self.hm_marks:
             w.p3.removeItem(m)

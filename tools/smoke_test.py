@@ -45,6 +45,7 @@ def wait(app, cond, timeout=60):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     folder = sys.argv[1]
     out = sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp()
     os.makedirs(out, exist_ok=True)

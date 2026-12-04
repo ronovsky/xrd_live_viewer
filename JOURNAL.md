@@ -4,6 +4,58 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-04 — v0.10.0: scan-number column, adjustable columns, peak fit window
+
+**Request.** Scan number as the second column of the scan list; columns easily adjustable. Peak
+fitting: a Gaussian on a linear background set by the ends of the q range, the ends averaged over an
+adjustable number of points (noisy data); automatically on all incoming scans or on the pinned
+frames; q range draggable or typed; a separate analysis window plotting FWHM and amplitude with
+error bars against scan number.
+
+**Decisions.**
+* Scan list: new *No.* column (`compare.scan_no`). All columns interactive (resize, move, sort, hide via
+  header right-click, fit, reset), saved with `QHeaderView.saveState`. The list used to resize columns to
+  their contents on every poll, which would undo the user's widths: now only the first time. Rows sort
+  numerically through a sort-role (`widgets.SortTreeItem`).
+* Fit model (`peakfit.py`): the background is not fitted but fixed from the means of *n* end points per
+  side, as asked. Only A, q₀, s are fitted, with a small numpy Levenberg–Marquardt: the viewer venv has
+  no scipy and three parameters do not need it. Errors are covariance × χ²ᵣ (averaged, gap-filled data
+  have no trustworthy σ). Fits are marked not ok when there is no significant peak (A ≤ 3σ_A), when the
+  peak is narrower than 3 points (noise spikes) or its centre leaves the range; they are greyed and not
+  plotted by default.
+* What is fitted: by default raw intensity (averaged frames), so FWHM/amplitude do not change when the
+  display mode changes; *as displayed* is an option (e.g. amplitude after SNIP).
+* "All incoming scans" means: chosen frames (with an averaging window) of every new scan, one value per
+  scan → plots against scan number. The frame collection of pins was moved into a mixin
+  (`compare.FrameFetcher`) used by both the comparison panel and the fit window, so scan fits get the
+  same behaviour: only needed frames read in the backend, partial windows completed as scans grow.
+  Scan fits do not appear as pins (no clutter in the pattern). Backend results are routed to both by id.
+* The window stays alive while closed so its data keep coming; the fitting itself runs only while it
+  is shown (cheap: ~1 ms per fit).
+* The current frame's fit is drawn over the pattern (orange) to judge the range and end points.
+
+**Tests.**
+* Unit tests: `test_gaussian_peak_fit` (recovery of centre/FWHM/area, error pulls ≈ 1 over 60 noisy
+  patterns, end-point line, dip / too few points refused, model outside range NaN) and
+  `test_scan_numbers_sort_numerically`; 22 pass in both venvs.
+* Cross-check against `scipy.optimize.curve_fit` (same fixed background) on scan 0181, frames 40/75/90
+  averaged ±2 at 4.40–4.65 Å⁻¹: identical A, q₀, FWHM and errors to the printed digits.
+* New `tools/fit_test.py` on the MA7305 folder (13 scans), all checks pass: No. column, numeric sort,
+  widths/hidden/moved columns survive a poll and a restart; range typed ↔ region; current fit drawn
+  (raw scaled onto ÷ peak display; not over SNIP); pinned frame fitted; frame 50 ±2 fitted in all 10
+  scans that have it; plots with error bars at scan numbers; end-point change refits; *as displayed*
+  with ÷ peak height gives amplitude ≈ 1 (median 0.91); automatic fit of a new scan; go-to; table
+  sorts numerically; export; settings restored; no Qt thread warnings.
+* `compare_test.py` (after the FrameFetcher refactor), `smoke_test.py`, `live_test.py`,
+  `refine_gui_test.py` pass. The smoke test now prints UTF-8 (it failed on a Windows console code page).
+* On pure noise about 1 in 7 fits still passes the "ok" checks (the fit picks the largest noise bump);
+  a real peak 3× the noise is found every time. Scan 0206 has no peak at 4.40–4.65 and is reported so.
+
+**Not tested.** The real on-screen window (offscreen only), a scan really growing on disk with
+waiting fits (same code path as pins, simulated).
+
+---
+
 ## 2026-12-04 — v0.9.0: normalization to a peak in a q range, peak trace
 
 **Feedback (user's colleague).** Normalizing to the scan median is dominated by Ti; add normalization

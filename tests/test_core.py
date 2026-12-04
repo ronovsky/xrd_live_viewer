@@ -279,6 +279,43 @@ def test_two_theta_conversion():
     assert abs(q[0] - 4 * np.pi / 1.5406 * np.sin(np.deg2rad(5))) < 1e-9
 
 
+
+def test_gaussian_peak_fit():
+    from xrdlive.peakfit import FWHM_K, endpoint_line, fit_gaussian
+    rng = np.random.default_rng(3)
+    q = np.linspace(2, 3, 401)
+    s = 0.04 / FWHM_K
+    bg = 100 + 20 * (q - 2)
+    pulls = []
+    for _ in range(60):
+        I = bg + 50 * np.exp(-0.5 * ((q - 2.47) / s) ** 2) + rng.normal(0, 3, q.size)
+        r = fit_gaussian(q, I, 2.65, 2.3, n_end=5)          # range order does not matter
+        assert r.ok, r.msg
+        assert abs(r.center - 2.47) < 5 * r.d_center and abs(r.fwhm - 0.04) < 5 * r.d_fwhm
+        assert abs(r.area - 50 * s * np.sqrt(2 * np.pi)) < 5 * r.d_area
+        pulls.append((r.amp - 50) / r.d_amp)
+    assert 0.6 < np.std(pulls) < 1.6                         # errors match the scatter
+    # background = line through the mean of n_end points at each end
+    x = np.array([0., 1, 2, 3, 4, 5]); y = np.array([1., 3, 0, 0, 5, 7])
+    sl, of = endpoint_line(x, y, 2)
+    assert abs((sl * 0.5 + of) - 2) < 1e-12 and abs((sl * 4.5 + of) - 6) < 1e-12
+    # no peak, a dip, too few points
+    flat = 100 + rng.normal(0, 0.01, q.size)
+    assert not fit_gaussian(q, flat - 30 * np.exp(-0.5 * ((q - 2.47) / s) ** 2), 2.3, 2.65).ok
+    assert "too few" in fit_gaussian(q, flat, 2.40, 2.41, n_end=5).msg
+    r = fit_gaussian(q, bg + 50 * np.exp(-0.5 * ((q - 2.47) / s) ** 2), 2.3, 2.65)
+    m = (q >= 2.3) & (q <= 2.65)
+    assert np.allclose(r.model(q)[m], (bg + 50 * np.exp(-0.5 * ((q - 2.47) / s) ** 2))[m], atol=0.5)
+    assert np.isnan(r.model(np.array([2.0]))[0])
+
+
+def test_scan_numbers_sort_numerically():
+    from xrdlive.compare import scan_no
+    assert scan_no("02_ex_situ_MEAs_0001_0206_p4_lima1") == "0206"
+    keys = ["a_0001_1000_p4_x", "a_0001_0999_p4_x", "a_0001_0181_p4_x"]
+    assert sorted(keys, key=lambda k: int(scan_no(k))) == keys[::-1]
+
+
 if __name__ == "__main__":
     n = 0
     for k, f in list(globals().items()):
