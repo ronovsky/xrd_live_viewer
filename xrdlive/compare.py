@@ -306,26 +306,16 @@ class ComparePanel(QtWidgets.QGroupBox):
 
         gl = QtWidgets.QGridLayout(self)
         self.btn_pin = QtWidgets.QPushButton("Pin current frame (P)")
-        self.btn_pin.setToolTip("Add the frame shown now to the comparison (with the averaging window below). "
-                                "It stays when you open another scan.")
+        self.btn_pin.setToolTip("Add the curve shown now to the comparison, averaged as set next to the frame "
+                                "slider. It stays when you open another scan.")
         self.ed_frames = QtWidgets.QLineEdit()
         self.ed_frames.setPlaceholderText("frames of this scan, e.g. 0, 40, 80-120:20")
         self.ed_frames.setToolTip("Frame positions as on the slider (0 = first, -1 = last); a-b:step for a series")
         self.btn_add = QtWidgets.QPushButton("Add")
-        self.spin_minus = QtWidgets.QSpinBox(minimum=0, maximum=MAX_WIN, value=int(win.settings.value("cmp_minus", 0)))
-        self.spin_plus = QtWidgets.QSpinBox(minimum=0, maximum=MAX_WIN, value=int(win.settings.value("cmp_plus", 0)))
-        self.spin_minus.setPrefix("−")
-        self.spin_plus.setPrefix("+")
-        tip = ("Average each pinned frame f with frames f−m … f+p (0 and 0 = single frame).\n"
-               "Changes the selected pins at once, and is used for the pins you add next.")
-        for sp in (self.spin_minus, self.spin_plus):
-            sp.setToolTip(tip)
-        lbl_avg = QtWidgets.QLabel("average")
-        lbl_avg.setToolTip(tip)
         self.list = QtWidgets.QListWidget()
         self.list.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-        self.list.setToolTip("Untick to hide; select to set its averaging window; double-click to go to "
-                             "that scan and frame; right-click for more")
+        self.list.setToolTip("Untick to hide; double-click to go to that scan and frame; right-click to change "
+                             "the averaging of the selected pins and more")
         self.list.setMinimumHeight(110)
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.btn_remove = QtWidgets.QPushButton("Remove")
@@ -348,9 +338,6 @@ class ComparePanel(QtWidgets.QGroupBox):
         gl.addWidget(self.btn_pin, 0, 0, 1, 3)
         gl.addWidget(self.ed_frames, 1, 0, 1, 2)
         gl.addWidget(self.btn_add, 1, 2)
-        gl.addWidget(lbl_avg, 2, 0)
-        gl.addWidget(self.spin_minus, 2, 1)
-        gl.addWidget(self.spin_plus, 2, 2)
         gl.addWidget(self.list, 3, 0, 1, 3)
         gl.addWidget(self.btn_remove, 4, 0)
         gl.addWidget(self.btn_clear, 4, 1)
@@ -375,11 +362,8 @@ class ComparePanel(QtWidgets.QGroupBox):
         self.btn_export.clicked.connect(self.export)
         self.btn_apply.clicked.connect(self.open_apply_dialog)
         self.chk_auto.clicked.connect(self._auto_clicked)
-        self.spin_minus.valueChanged.connect(self._window_changed)
-        self.spin_plus.valueChanged.connect(self._window_changed)
         self.list.itemChanged.connect(lambda *_: self.win._auto_y_full())
         self.list.itemDoubleClicked.connect(self._goto)
-        self.list.itemSelectionChanged.connect(self._selection_changed)
         self.list.customContextMenuRequested.connect(self._context_menu)
         self.spin_off.valueChanged.connect(lambda *_: self.win._auto_y_full())
         self.chk_current.toggled.connect(lambda *_: self.win._auto_y_full())
@@ -503,7 +487,7 @@ class ComparePanel(QtWidgets.QGroupBox):
     def pin_current(self):
         w = self.win
         if w.scan is not None:
-            p = self._new_pin(w.scan.key, w.frame, self.spin_minus.value(), self.spin_plus.value())
+            p = self._new_pin(w.scan.key, w.frame, *w.avg_window())
             if p is not None:
                 self._fill([p])
 
@@ -516,7 +500,7 @@ class ComparePanel(QtWidgets.QGroupBox):
         except ValueError as e:
             self.win.statusBar().showMessage(str(e), 6000)
             return
-        new = [p for p in (self._new_pin(sc.key, f, self.spin_minus.value(), self.spin_plus.value())
+        new = [p for p in (self._new_pin(sc.key, f, *self.win.avg_window())
                            for f in frames) if p is not None]
         self._fill(new)
         self.win.statusBar().showMessage(f"Pinned {len(new)} frame(s) of {sc.key}", 4000)
@@ -596,7 +580,7 @@ class ComparePanel(QtWidgets.QGroupBox):
             frames, m, pl = self.auto["frames"], int(self.auto["minus"]), int(self.auto["plus"])
         else:
             frames = str(w.frame) if w.scan is not None else ""
-            m, pl = self.spin_minus.value(), self.spin_plus.value()
+            m, pl = w.avg_window()
         a = dict(self.auto, on=self.auto.get("on") or auto)
         dlg = ApplyDialog(self, w.sources, frames, m, pl, a)
         if dlg.exec() != QtWidgets.QDialog.Accepted:
@@ -610,39 +594,35 @@ class ComparePanel(QtWidgets.QGroupBox):
             self.apply_to_scans(r["frames"], r["minus"], r["plus"], r["keys"])
 
     # ------------------------------------------------------------------ averaging window
-    def _selection_changed(self):
+    def change_window_dialog(self):
+        """Right-click 'Change averaging…': set −m/+p of the selected pins."""
         sel = self._selected_pins()
-        if sel:
-            for sp, v in ((self.spin_minus, sel[0].minus), (self.spin_plus, sel[0].plus)):
-                sp.blockSignals(True)
-                sp.setValue(v)
-                sp.blockSignals(False)
-            self._save_window()
-
-    def _save_window(self):
-        self.win.settings.setValue("cmp_minus", self.spin_minus.value())
-        self.win.settings.setValue("cmp_plus", self.spin_plus.value())
-
-    def _window_changed(self, *_):
-        self._save_window()
-        m, pl = self.spin_minus.value(), self.spin_plus.value()
-        todo = []
-        for p in self._selected_pins():
-            if (p.minus, p.plus) != (m, pl):
-                p.minus, p.plus = m, pl
-                p.gen += 1
-                p.n = 0
-                todo.append(p)
-        if todo:
-            self._fill(todo)
+        if not sel:
+            return
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle("Averaging of the selected pins")
+        lay = QtWidgets.QFormLayout(dlg)
+        sm = QtWidgets.QSpinBox(minimum=0, maximum=MAX_WIN, value=sel[0].minus, prefix="−")
+        sp = QtWidgets.QSpinBox(minimum=0, maximum=MAX_WIN, value=sel[0].plus, prefix="+")
+        lay.addRow(QtWidgets.QLabel(f"{len(sel)} pin(s): average frame f with frames f−m … f+p"))
+        lay.addRow("frames before", sm)
+        lay.addRow("frames after", sp)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        lay.addRow(bb)
+        if dlg.exec() == QtWidgets.QDialog.Accepted:
+            self.set_window(sel, sm.value(), sp.value())
 
     def set_window(self, pins: List[Pinned], minus: int, plus: int):
         """Set the averaging window of these pins (programmatic use and tests)."""
-        for p in pins:
+        todo = [p for p in pins if (p.minus, p.plus) != (int(minus), int(plus))]
+        for p in todo:
             p.minus, p.plus = int(minus), int(plus)
             p.gen += 1
             p.n = 0
-        self._fill(list(pins))
+            self._update_item(p)
+        self._fill(todo)
 
     # ------------------------------------------------------------------ list actions
     def _remove_rows(self, rows, redraw=True):
@@ -677,8 +657,11 @@ class ComparePanel(QtWidgets.QGroupBox):
             if not item.isSelected():
                 self.list.setCurrentItem(item)
             menu.addAction("Go to this frame", lambda: self._goto(item))
-            menu.addAction("Pin these frames in other scans…", self.open_apply_dialog)
+            menu.addAction("Change averaging…", self.change_window_dialog)
+            menu.addAction("Use the averaging of the frame slider",
+                           lambda: self.set_window(self._selected_pins(), *self.win.avg_window()))
             menu.addAction("Single frame (no averaging)", lambda: self.set_window(self._selected_pins(), 0, 0))
+            menu.addAction("Pin these frames in other scans…", self.open_apply_dialog)
             menu.addSeparator()
             menu.addAction("Remove", self.remove_selected)
         menu.addAction("Clear all", self.clear)
@@ -690,18 +673,7 @@ class ComparePanel(QtWidgets.QGroupBox):
 
     # ------------------------------------------------------------------ drawing
     def processed(self, p: Pinned) -> np.ndarray:
-        w = self.win
-        mode = w.cmb_mode.currentIndex()
-        y = p.I.copy()
-        if mode in (proc.BGSUB, proc.BGSUB_NORM):
-            win = proc.window_points(p.q, w.spin_bgwin.value())
-            if win not in p.bg:
-                p.bg = {win: proc.snip(p.I[None, :], win)[0]}
-            y = p.I - p.bg[win]
-        if mode in (proc.NORM, proc.BGSUB_NORM):
-            m = np.nanmedian(p.I)
-            y = y / (m if m > 0 else 1.0)
-        return y
+        return self.win.process_pattern(p.q, p.I, p.bg)[0]
 
     def refresh(self):
         """Redraw the pinned curves (processing, log, waterfall offset), legend and heatmap marks."""
@@ -715,7 +687,7 @@ class ComparePanel(QtWidgets.QGroupBox):
             ref = None
             if w.P is not None:
                 m = (w.scan.q >= x0) & (w.scan.q <= x1)
-                ref = w._y(w.P[w.frame][m]) if m.sum() > 1 else None
+                ref = w._y(w._current()[0][m]) if m.sum() > 1 else None
             if ref is None or not np.isfinite(ref).any():
                 p0 = shown[0][0]
                 m = (p0.q >= x0) & (p0.q <= x1)

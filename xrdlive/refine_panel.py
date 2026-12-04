@@ -417,8 +417,13 @@ class RefinePanel(QtWidgets.QWidget):
         f = self.win.frame
         meta, when = self._frame_meta()
         meta = {k: v for k, v in meta.items() if isinstance(v, (str, int, float))}
-        I = np.nan_to_num(np.asarray(sc.I[f], float), nan=0.0)
-        sig = np.nan_to_num(np.asarray(sc.sigma[f], float), nan=0.0) if sc.sigma is not None else None
+        lo, hi = self.win.avg_range()  # fit the averaged frame when averaging is set
+        with np.errstate(all="ignore"):
+            I = np.nan_to_num(np.nanmean(np.asarray(sc.I[lo:hi + 1], float), axis=0), nan=0.0)
+            sig = None
+            if sc.sigma is not None:
+                s2 = np.asarray(sc.sigma[lo:hi + 1], float) ** 2
+                sig = np.nan_to_num(np.sqrt(np.nansum(s2, axis=0)) / (hi - lo + 1), nan=0.0)
         manual = (self.cmb_prof.currentData() or AUTO) != AUTO
         job = dict(kind="lebail", q=np.asarray(sc.q, float).tolist(), I=I.tolist(),
                    sigma=None if sig is None else sig.tolist(), meta=meta, when=when,
@@ -426,9 +431,11 @@ class RefinePanel(QtWidgets.QWidget):
                    profile_path=self.active.path if manual else None,
                    profile_dirs=[self.ed_dir.text().strip() or refine.DEFAULT_PROFILE_DIR],
                    q_range=[q0, q1], median=self.spin_med.value(), refine_size=self.chk_size.isChecked())
-        self._job_ctx = dict(key=sc.key, frame=f, frame_idx=int(sc.frame_idx[f]), phase_names=names, q_range=(q0, q1),
+        self._job_ctx = dict(key=sc.key, frame=f, lo=lo, hi=hi, frame_idx=int(sc.frame_idx[f]), phase_names=names,
+                             q_range=(q0, q1),
                              median=self.spin_med.value())
-        self._start_job(job, f"Fitting {sc.key} frame {f} with {', '.join(names)} …")
+        avg = f" (average of frames {lo}–{hi})" if hi > lo else ""
+        self._start_job(job, f"Fitting {sc.key} frame {f}{avg} with {', '.join(names)} …")
 
     # ------------------------------------------------------------------ process
     def _start_job(self, job, text):
@@ -523,7 +530,8 @@ class RefinePanel(QtWidgets.QWidget):
     def _show_fit_text(self):
         r = self.fit
         e = html.escape
-        rows = [f"<b>{e(r['key'])}</b> frame {r['frame']} (#{r['frame_idx']:04d}), "
+        avg = f", average of frames {r['lo']}–{r['hi']}" if r.get("hi", 0) > r.get("lo", 0) else ""
+        rows = [f"<b>{e(r['key'])}</b> frame {r['frame']} (#{r['frame_idx']:04d}){avg}, "
                 f"q {r['q_range'][0]:g}–{r['q_range'][1]:g} Å⁻¹"
                 + (f", median {r['median']}" if r['median'] else ""),
                 f"{e(r['status'])}, Rwp {r['rwp']:.4f}, {r['seconds']:.1f} s",
@@ -554,7 +562,8 @@ class RefinePanel(QtWidgets.QWidget):
         w, r = self.win, self.fit
         mode = w.cmb_mode.currentIndex()
         ok = (r is not None and self.chk_overlay.isChecked() and w.scan is not None and w.P is not None
-              and r["key"] == w.scan.key and r["frame"] == w.frame and mode in (proc.RAW, proc.NORM))
+              and r["key"] == w.scan.key and r["frame"] == w.frame and mode in (proc.RAW, proc.NORM)
+              and (r.get("lo", r["frame"]), r.get("hi", r["frame"])) == w.avg_range())
         if not ok:
             self.curve_calc.setData([], [])
             self.curve_fbg.setData([], [])
@@ -563,7 +572,7 @@ class RefinePanel(QtWidgets.QWidget):
         calc = np.array([np.nan if v is None else v for v in r["y_calc"]], float)
         bg = np.array([np.nan if v is None else v for v in r["y_bg"]], float)
         if mode == proc.NORM:
-            m = np.nanmedian(w._filled()[w.frame])
+            m = np.nanmedian(w.current_raw())
             m = m if m > 0 else 1.0
             calc, bg = calc / m, bg / m
         self.curve_calc.setData(q, w._y(calc))

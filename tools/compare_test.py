@@ -82,7 +82,7 @@ def main():
         w.cmb_mode.setCurrentIndex(mode)
         app.processEvents()
         y0, y1 = w.vb1.viewRange()[1]
-        for yy in cp.y_in_window(2.0, 6.0) + [w._y(w.P[w.frame][(w.scan.q >= 2) & (w.scan.q <= 6)])]:
+        for yy in cp.y_in_window(2.0, 6.0) + [w._y(w._current()[0][(w.scan.q >= 2) & (w.scan.q <= 6)])]:
             yy = yy[np.isfinite(yy)]
             if yy.size and (yy.min() < y0 - 1e-9 or yy.max() > y1 + 1e-9):
                 bad += 1
@@ -110,7 +110,45 @@ def main():
     check(wait(lambda: w.scan is not None and w.scan.key == target.key and w.frame == target.frame, 60, app),
           f"double-click goes to {target.short}")
 
-    # ---- averaging windows
+    # ---- averaging of the current frame (frame bar), pinned as shown
+    f0 = w.frame
+    w.spin_avg_m.setValue(2)
+    w.spin_avg_p.setValue(3)
+    app.processEvents()
+    F, n = w._filled(), w.scan.n_frames
+    lo, hi = max(0, f0 - 2), min(n - 1, f0 + 3)
+    _, ycur = w.curve.getData()
+    check(w.avg_range() == (lo, hi) and np.allclose(ycur, F[lo:hi + 1].mean(axis=0), equal_nan=True),
+          f"current curve = average of frames {lo}-{hi}")
+    check(w.avg_band.isVisible() and f"avg {lo}" in w.lbl_frame.text(), "heatmap band and frame label show the window")
+    for mode in range(4):
+        w.cmb_mode.setCurrentIndex(mode)
+        app.processEvents()
+        y0, y1 = w.vb1.viewRange()[1]
+        yy = w._y(w._current()[0][(w.scan.q >= 2) & (w.scan.q <= 6)])
+        yy = yy[np.isfinite(yy)]
+        if yy.size and (yy.min() < y0 - 1e-9 or yy.max() > y1 + 1e-9):
+            bad += 1
+    check(bad == 0, "auto-Y follows the averaged curve in every mode")
+    w.cmb_mode.setCurrentIndex(0)
+    k0 = w.scan.key
+    w.set_frame(min(n - 1, f0 + 1))
+    cp.pin_current()
+    pcur = cp.pins[-1]
+    check((pcur.minus, pcur.plus) == (2, 3) and np.allclose(pcur.I, w.current_raw()),
+          "pinning takes the averaged curve shown")
+    w.open_scan(b)
+    check(wait(lambda: w.scan is not None and w.scan.key == b, 60, app) and w.avg_range()[1] > w.avg_range()[0],
+          "averaging stays when another scan is opened")
+    w.spin_avg_m.setValue(0)
+    w.spin_avg_p.setValue(0)
+    app.processEvents()
+    check(not w.avg_band.isVisible(), "0/0 = single frame again")
+    w._pending_frame = (k0, f0)
+    w.open_scan(k0)
+    wait(lambda: w.scan is not None and w.scan.key == k0, 60, app)
+
+    # ---- averaging windows of pins
     cp.list.item(0).setCheckState(Qt.Checked)
     pa = cp.pins[1]  # of scan a, which is open now
     cp.set_window([pa], 2, 3)
@@ -120,13 +158,11 @@ def main():
           f"open scan: frame {pa.frame} averaged over frames {lo}-{hi}")
     app.processEvents()
     bands = [m for m in cp.hm_marks if not hasattr(m, "angle")]
-    check(len(bands) == 1, "heatmap shows the averaged frames as a band")
+    n_avg = sum(1 for q_, _ in cp._shown() if q_.key == w.scan.key and q_.averaged)
+    check(len(bands) == n_avg >= 1, f"heatmap shows averaged pins as bands ({n_avg})")
     pb = next(p for p in cp.pins if p.key == b)
-    cp.list.clearSelection()
-    cp.list.item(cp._row(pb)).setSelected(True)
-    cp.spin_minus.setValue(1)
-    cp.spin_plus.setValue(1)
-    check(wait(lambda: not pb.pending and pb.n == 3, 60, app), f"window of a selected pin of another scan set with the spin boxes ({pb.short})")
+    cp.set_window([pb], 1, 1)
+    check(wait(lambda: not pb.pending and pb.n == 3, 60, app), f"window of a pin of another scan changed ({pb.short})")
     old = scanio.MIN_AGE_S
     scanio.MIN_AGE_S = 0
     try:

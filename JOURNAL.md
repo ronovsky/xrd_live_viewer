@@ -4,6 +4,37 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-04 — v0.8.0: averaging is a setting of the shown frame
+
+**Feedback (user's colleague).** The single current frame was always drawn over the averaged pin of
+the same frame. Averaging should be general: set it once, click through frames and scans, compare,
+and pin what you see.
+
+**Design.**
+* *average −m / +p* moved from the compare box to the frame bar, next to the slider. The black curve
+  is the mean of frames f−m … f+p of the open scan; the setting survives frame and scan changes and
+  sessions. The heatmap stays raw (one row per frame) with a red band for the averaged frames; the
+  frame label says `avg lo–hi`.
+* Averaging is done on gap-filled raw frames, then the mode is applied to the mean (median of the
+  mean, SNIP of the mean). Pins are processed the same way (shared `MainWindow.process_pattern`), so a
+  pin made from the averaged view is identical to it. The averaged view is cached per (scan, frames,
+  mode, SNIP window).
+* *Pin current frame* and *Add* pin with the window of the frame bar. A pin's own window is changed by
+  right-click (*Change averaging…*, *Use the averaging of the frame slider*, *Single frame*). This
+  removes the v0.7.0 coupling where selecting a pin silently changed the window for the next pins.
+* *Fit frame* fits the averaged frame (mean intensity, σ = √Σσ²/n). The result says "average of
+  frames lo–hi"; the overlay is drawn only while the same frames are averaged. Agreed with the user.
+
+**Tests.**
+* `compare_test.py`: new checks pass: current curve = mean of frames 3–8; band and label shown;
+  auto-Y in all 4 modes with averaging; pin takes the averaged curve; averaging survives a scan
+  change; 0/0 restores a single frame. All 34 checks pass.
+* `refine_gui_test.py`: a single-frame fit is hidden when averaging is on; fit of frames 79–81 runs,
+  reports them and draws its overlay. All checks pass.
+* Unit tests (19, both venvs), smoke (0 frames outside the y-window) and live tests pass.
+
+---
+
 ## 2026-12-04 — v0.7.0: averaged pins, same frames in many scans, auto-pins for new scans
 
 **Request.** Show a pinned frame as an average with ± limits (frame 15, +3 −2 → mean of frames 13–18),

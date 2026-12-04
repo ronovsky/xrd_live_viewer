@@ -203,6 +203,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._updating_line = False
         self._first_sources = True
         self._pending_frame = None  # (scan key, frame) to show once that scan is loaded
+        self._cur_key = None        # cache of the averaged current pattern
+        self._cur_val = None
 
         self._build_ui()
         self._restore_settings(folder, poll_s, depth)
@@ -228,12 +230,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_next = QtWidgets.QToolButton(text="▶")
         self.slider = FrameSlider()
         self.lbl_frame = QtWidgets.QLabel("frame –")
-        self.lbl_frame.setMinimumWidth(170)
+        self.lbl_frame.setMinimumWidth(250)
         self.lbl_frame.setFont(QtGui.QFont("Consolas", 10))
         self.btn_play = QtWidgets.QPushButton("Play")
         self.btn_play.setCheckable(True)
         self.spin_fps = QtWidgets.QSpinBox(minimum=1, maximum=60, value=10, suffix=" fps")
-        for w in (self.lbl_scan, self.lbl_mask, self.lbl_inst, self.btn_prev, self.slider, self.btn_next, self.lbl_frame, self.btn_play, self.spin_fps):
+        tip = ("Average the shown frame f with frames f−m … f+p (0 and 0 = single frame).\n"
+               "Stays when you change frame or scan; 'Pin current frame' pins the averaged curve;\n"
+               "'Fit frame' fits it. The heatmap shows the averaged frames as a band.")
+        self.lbl_avg = QtWidgets.QLabel("average")
+        self.spin_avg_m = QtWidgets.QSpinBox(minimum=0, maximum=500, prefix="−")
+        self.spin_avg_p = QtWidgets.QSpinBox(minimum=0, maximum=500, prefix="+")
+        for wd in (self.lbl_avg, self.spin_avg_m, self.spin_avg_p):
+            wd.setToolTip(tip)
+        for w in (self.lbl_scan, self.lbl_mask, self.lbl_inst, self.btn_prev, self.slider, self.btn_next, self.lbl_frame,
+                  self.lbl_avg, self.spin_avg_m, self.spin_avg_p, self.btn_play, self.spin_fps):
             bar.addWidget(w, 1 if w is self.slider else 0)
         vl.addLayout(bar)
 
@@ -286,6 +297,11 @@ class MainWindow(QtWidgets.QMainWindow):
                                           hoverPen=pg.mkPen((255, 120, 0), width=3))
         self.frame_line.setZValue(20)
         self.p3.addItem(self.frame_line)
+        self.avg_band = pg.LinearRegionItem((0, 0), orientation="horizontal", movable=False,
+                                            brush=pg.mkBrush(255, 40, 40, 45), pen=pg.mkPen((255, 40, 40, 120)))
+        self.avg_band.setZValue(19)
+        self.avg_band.setVisible(False)
+        self.p3.addItem(self.avg_band, ignoreBounds=True)
         self.hist = pg.HistogramLUTWidget(image=self.img)
         try:
             self.hist.gradient.loadPreset("viridis")
@@ -428,6 +444,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.play_timer.timeout.connect(self._play_tick)
         self.btn_play.toggled.connect(self._toggle_play)
         self.spin_fps.valueChanged.connect(lambda v: self.play_timer.setInterval(int(1000 / v)))
+        self.spin_avg_m.valueChanged.connect(lambda *_: self._show_frame())
+        self.spin_avg_p.valueChanged.connect(lambda *_: self._show_frame())
         self.btn_browse.clicked.connect(self._browse)
         self.ed_folder.editingFinished.connect(self._configure_backend)
         self.spin_depth.valueChanged.connect(self._configure_backend)
@@ -480,6 +498,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spin_minI.setValue(float(s.value("minI", 5.0)))
         self.chk_hmlines.setChecked(s.value("hmlines", True, bool))
         self.chk_hkl.setChecked(s.value("hkl", True, bool))
+        self.spin_avg_m.setValue(int(s.value("avg_m", 0)))
+        self.spin_avg_p.setValue(int(s.value("avg_p", 0)))
         try:
             self._phase_state = json.loads(s.value("phases_on", "{}", str))
         except Exception:
@@ -512,6 +532,8 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("minI", self.spin_minI.value())
         s.setValue("hmlines", self.chk_hmlines.isChecked())
         s.setValue("hkl", self.chk_hkl.isChecked())
+        s.setValue("avg_m", self.spin_avg_m.value())
+        s.setValue("avg_p", self.spin_avg_p.value())
         s.setValue("phases_on", json.dumps({n: c.isChecked() for n, c in self.phase_checks.items()}))
         s.setValue("xrange", list(self.vb1.viewRange()[0]))
         s.setValue("geometry", self.saveGeometry())
@@ -712,6 +734,59 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_heatmap(reset_levels)
         self._show_frame()
 
+    # ------------------------------------------------------------------ averaging of the current frame
+    def avg_window(self):
+        """(m, p): frames averaged before and after the shown frame."""
+        return self.spin_avg_m.value(), self.spin_avg_p.value()
+
+    def avg_range(self, f=None):
+        """Frames averaged for the shown frame: lo … hi (clipped to the scan)."""
+        f = self.frame if f is None else f
+        n = self.scan.n_frames if self.scan is not None else 1
+        m, p = self.avg_window()
+        return max(0, f - m), min(n - 1, f + p)
+
+    def process_pattern(self, q, I, cache, need_bg=False):
+        """One gap-filled raw pattern -> (displayed linear y, background in display units or None),
+        using the intensity mode and SNIP window. `cache` (dict) keeps the SNIP background per window."""
+        mode = self.cmb_mode.currentIndex()
+        bg = None
+        if mode in (proc.BGSUB, proc.BGSUB_NORM) or need_bg:
+            win = proc.window_points(q, self.spin_bgwin.value())
+            if win not in cache:
+                cache.clear()
+                cache[win] = proc.snip(I[None, :], win)[0]
+            bg = cache[win]
+        y = I - bg if mode in (proc.BGSUB, proc.BGSUB_NORM) else I.copy()
+        bgd = bg.copy() if (bg is not None and mode in (proc.RAW, proc.NORM)) else None
+        if mode in (proc.NORM, proc.BGSUB_NORM):
+            m = np.nanmedian(I)
+            m = m if m > 0 else 1.0
+            y = y / m
+            if bgd is not None:
+                bgd = bgd / m
+        return y, bgd
+
+    def current_raw(self):
+        """Gap-filled raw intensity of the shown frame, averaged over the window."""
+        lo, hi = self.avg_range()
+        F = self._filled()
+        return F[lo:hi + 1].mean(axis=0) if hi > lo else F[self.frame]
+
+    def _current(self):
+        """(y, bg) as displayed (linear) for the shown frame: the averaged pattern if a window is set."""
+        f = self.frame
+        lo, hi = self.avg_range()
+        if hi <= lo:
+            return self.P[f], (self.BG[f] if self.BG is not None else None)
+        s = self.scan
+        show_bg = self.chk_showbg.isChecked()
+        key = (s.key, s.n_frames, lo, hi, self.cmb_mode.currentIndex(), self.spin_bgwin.value(), show_bg)
+        if key != self._cur_key:
+            self._cur_val = self.process_pattern(s.q, self.current_raw(), {}, need_bg=show_bg)
+            self._cur_key = key
+        return self._cur_val
+
     def _y(self, arr):
         if self.chk_log1d.isChecked():
             return np.log10(np.clip(arr, self.floor, None))
@@ -784,20 +859,26 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         s, f = self.scan, self.frame
         q = s.q
-        self.curve.setData(q, self._y(self.P[f]))
+        cur, cur_bg = self._current()
+        self.curve.setData(q, self._y(cur))
         if self.chk_ref.isChecked():
             r = min(self.spin_ref.value(), s.n_frames - 1)
             self.curve_ref.setData(q, self._y(self.P[r]))
         else:
             self.curve_ref.setData([], [])
-        if self.BG is not None and self.chk_showbg.isChecked():
-            self.curve_bg.setData(q, self._y(self.BG[f]))
+        if cur_bg is not None and self.chk_showbg.isChecked():
+            self.curve_bg.setData(q, self._y(cur_bg))
         else:
             self.curve_bg.setData([], [])
         lab = ("log₁₀ " if self.chk_log1d.isChecked() else "") + getattr(self, "_ylabel", "I")
         self.p1.setLabel("left", lab)
         tot = np.nansum(s.I[f])
-        self.lbl_frame.setText(f"frame {f:4d}/{s.n_frames - 1}  #{s.frame_idx[f]:04d}")
+        lo, hi = self.avg_range()
+        avg = f"  avg {lo}–{hi}" if hi > lo else ""
+        self.lbl_frame.setText(f"frame {f:4d}/{s.n_frames - 1}  #{s.frame_idx[f]:04d}{avg}")
+        self.avg_band.setVisible(hi > lo)
+        if hi > lo:
+            self.avg_band.setRegion((lo - 0.5, hi + 0.5))
         self.lbl_frame.setToolTip(f"ΣI = {tot:.4g}")
         self._show_mask()
         self.refine_panel.update_active()
@@ -833,12 +914,13 @@ class MainWindow(QtWidgets.QMainWindow):
         m = (q >= x0) & (q <= x1)
         if m.sum() < 2:
             return
-        ys = [self._y(self.P[self.frame][m])] if self.curve.isVisible() else []
+        cur, cur_bg = self._current()
+        ys = [self._y(cur[m])] if self.curve.isVisible() else []
         ys += self.compare.y_in_window(x0, x1)
         if self.chk_ref.isChecked():
             ys.append(self._y(self.P[min(self.spin_ref.value(), self.scan.n_frames - 1)][m]))
-        if self.BG is not None and self.chk_showbg.isChecked():
-            ys.append(self._y(self.BG[self.frame][m]))
+        if cur_bg is not None and self.chk_showbg.isChecked():
+            ys.append(self._y(cur_bg[m]))
         if not ys:
             return
         y = np.concatenate(ys)
@@ -997,7 +1079,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 tol = 6 * (xr[1] - xr[0]) / max(vb.width(), 1)
                 i = int(np.clip(np.searchsorted(self.scan.q, qv), 0, len(self.scan.q) - 1))
                 txt = f"q = {qv:.4f} Å⁻¹   d = {2 * np.pi / qv if qv > 0 else np.inf:.4f} Å   " \
-                      f"I = {self.P[self.frame][i]:.4g}" if self.P is not None else ""
+                      f"I = {self._current()[0][i]:.4g}" if self.P is not None else ""
                 hit = self._nearest_reflection(qv, tol)
                 if hit:
                     _, p, r = hit

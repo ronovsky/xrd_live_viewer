@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.7.0** (2026-12-04)
+Version covered: **0.8.0** (2026-12-04)
 
 ---
 
@@ -56,6 +56,14 @@ frame on each update.
 
 **B6 — Frame navigation.** Slider, ◀/▶, ←/→ (±1), PgUp/PgDn (±10), Home/End,
 Space = play/pause, click or drag the red line in the heatmap.
+
+**B6a — Averaging the shown frame.** *average −m / +p* next to the frame slider (default 0/0 = single
+frame) shows, instead of frame f, the mean of the gap-filled raw frames f−m … f+p of the open scan,
+clipped to the scan. The averaged pattern is then processed like a single frame (B8: normalized by its
+own median; SNIP computed on the averaged pattern). The window stays when the frame or scan changes, is
+saved between sessions, and the frame label reads `avg lo–hi`. The heatmap stays one row per frame and
+shows the averaged frames as a red band around the frame line. Auto-Y (B7), the background curve, the
+cursor readout, *Pin current frame* (B15) and *Fit frame* (R11) all use the averaged pattern.
 
 **B7 — y-range follows the data (background drift).** With *Auto-fit Y to visible q
 window* on (default), the y-range is recomputed on every frame change and
@@ -115,24 +123,25 @@ before the app exits. The smoke and live tests fail if Qt reports any cross-thre
 
 **B15 — Frame comparison.** *Compare frames (any scans)* in the control panel collects frames from
 any number of scans:
-* **Adding frames.** *Pin current frame* (key P) adds the frame shown now. The frames field adds several
-  frames of the open scan, using slider positions: `0, 40, 80-120:20, -1` (-1 = last). Duplicates are
-  ignored, and at most 64 frames can be pinned.
+* **Adding frames.** *Pin current frame* (key P) adds the curve shown now, with the averaging window
+  of B6a. The frames field adds several frames of the open scan, using slider positions:
+  `0, 40, 80-120:20, -1` (-1 = last), each with that window. Duplicates (same scan, frame and window)
+  are ignored, and at most 64 frames can be pinned.
 * **Storage.** A pinned frame keeps a copy of its q grid and gap-filled raw intensities. It stays when
   another scan is opened. Frames of the open scan are taken from memory. Frames of other scans are read
   in the backend thread, reading only the frames needed (a scan already in the backend cache is used
   from memory).
-* **Averaging window.** Each pinned frame f has a window −m/+p (spin boxes *average*, default 0/0 =
-  single frame). The curve is then the mean of the gap-filled frames f−m … f+p (clipped at frame 0).
-  Changing the spin boxes changes the selected pins at once; selecting a pin shows its window. The
-  window is also used for frames pinned next and is remembered between sessions. The list entry and
+* **Averaging window.** Each pinned frame f keeps the window −m/+p it was pinned with (0/0 = single
+  frame): its curve is the mean of the gap-filled frames f−m … f+p (clipped at frame 0), processed
+  like B6a. The window of selected pins is changed from the list's right-click menu: *Change
+  averaging…*, *Use the averaging of the frame slider*, *Single frame*. The list entry and
   legend say "avg 13–18 (−2/+3)". If the scan does not have all frames of the window yet, the frames
   present are averaged and the entry says "have 13–15 (3 frames), waiting for more". The pin is
   completed when the scan grows: the open scan on each reload, other scans when the folder poll sees
   more frames. A pin with no frame of its window yet says "waiting for frames" and is not drawn.
   Pins with the same frame and different windows can coexist.
 * **Pin in other scans.** *Pin in other scans…* (also in the list's right-click menu) opens a dialog
-  prefilled with the frames and window of the selected pins (or the current frame and window). The
+  prefilled with the frames and window of the selected pins (or the current frame and the B6a window). The
   user ticks scans. Typing in the filter (`101-120, 125` matches scan numbers, other text matches part
   of the name) shows only matching scans, and Enter or *Tick shown* ticks them. *Pin* adds the frames
   with the window to every ticked scan; frames beyond the end of a scan are skipped.
@@ -253,12 +262,14 @@ mismatch.
 standard, source file, profile file, λ/energy, distance, mask, measurement time, q range, Rwp,
 U V W X Y and zero, and the instrumental FWHM (Å⁻¹) at q = 2, 5, 10 Å⁻¹ (TCHZ:
 Γ_G² = U tan²θ + V tanθ + W, Γ_L = X/cosθ + Y tanθ, Thompson–Cox–Hastings sum).
-*Fit frame* runs R5/R6 on the current frame's raw intensities with: phases ticked in the fit list
+*Fit frame* runs R5/R6 on the current frame's raw intensities, or with averaging set (B6a) on the
+mean of frames lo–hi (σ = √Σσ² / n), with: phases ticked in the fit list
 (the reference phases that have a structure, i.e. all except sticks-only ones; *= shown phases*
 copies the reference-line toggles), q range (*= view* copies the visible window), median filter and
 the size option. The result lists Rwp, per phase a, c (± esd) and size, UNRELIABLE flags in red,
 and rietx warnings. The calculated pattern (red) and the fitted background (green, dashed) are drawn
-over the pattern while that frame is shown in Raw or Normalized mode.
+over the pattern while that frame, with the same averaging window, is shown in Raw or Normalized
+mode. The result names the frames averaged.
 
 Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xraylib); "Fit scan"
 (sequential, warm-started, with per-phase traces vs frame next to the heatmap).
@@ -269,7 +280,7 @@ Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xrayl
 |---|---|
 | Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM) | `python tests/test_core.py` or `python -m pytest -q` |
 | Calibration and Le Bail (R3, R5, R6), with rietx | `.venv-refine\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
-| Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
-| Frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
+| Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
+| Averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |
