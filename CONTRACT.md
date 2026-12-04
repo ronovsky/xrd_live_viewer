@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.6.0** (2026-12-03)
+Version covered: **0.7.0** (2026-12-04)
 
 ---
 
@@ -119,7 +119,29 @@ any number of scans:
   frames of the open scan, using slider positions: `0, 40, 80-120:20, -1` (-1 = last). Duplicates are
   ignored, and at most 64 frames can be pinned.
 * **Storage.** A pinned frame keeps a copy of its q grid and gap-filled raw intensities. It stays when
-  another scan is opened and needs no file access.
+  another scan is opened. Frames of the open scan are taken from memory. Frames of other scans are read
+  in the backend thread, reading only the frames needed (a scan already in the backend cache is used
+  from memory).
+* **Averaging window.** Each pinned frame f has a window −m/+p (spin boxes *average*, default 0/0 =
+  single frame). The curve is then the mean of the gap-filled frames f−m … f+p (clipped at frame 0).
+  Changing the spin boxes changes the selected pins at once; selecting a pin shows its window. The
+  window is also used for frames pinned next and is remembered between sessions. The list entry and
+  legend say "avg 13–18 (−2/+3)". If the scan does not have all frames of the window yet, the frames
+  present are averaged and the entry says "have 13–15 (3 frames), waiting for more". The pin is
+  completed when the scan grows: the open scan on each reload, other scans when the folder poll sees
+  more frames. A pin with no frame of its window yet says "waiting for frames" and is not drawn.
+  Pins with the same frame and different windows can coexist.
+* **Pin in other scans.** *Pin in other scans…* (also in the list's right-click menu) opens a dialog
+  prefilled with the frames and window of the selected pins (or the current frame and window). The
+  user ticks scans. Typing in the filter (`101-120, 125` matches scan numbers, other text matches part
+  of the name) shows only matching scans, and Enter or *Tick shown* ticks them. *Pin* adds the frames
+  with the window to every ticked scan; frames beyond the end of a scan are skipped.
+* **Automatic pins for new scans.** In the same dialog, *Also pin these frames in every new scan*
+  stores a rule (frames, window, number of scans to keep). Every scan that appears while the viewer
+  runs (not those present at start-up) gets these pins, completed as its frames arrive. Only the
+  automatic pins of the newest N scans are kept (default 10); older automatic pins are removed. The
+  checkbox *auto-pin in new scans: frames … avg −m/+p* in the panel switches the rule on and off. The
+  rule is saved between sessions. Counting from the end (-1) is refused for this rule.
 * **Drawing.** Each pinned frame is drawn in the pattern in its own colour (legend with scan and frame).
   It is processed like the current frame: intensity mode (B8; SNIP computed per pinned frame with the
   current window), log. Scans with different q grids or wavelengths are compared in q.
@@ -128,10 +150,12 @@ any number of scans:
   the current frame in the visible q window.
 * **Auto-Y.** B7 includes every shown curve, so none leaves the plot.
 * **Heatmap and navigation.** Pinned frames of the open scan are marked in the heatmap with dashed lines
-  in their colour. Double-clicking an entry opens that scan at that frame.
+  in their colour; averaged frames are shown as a shaded band. Double-clicking an entry opens that scan
+  at the centre frame.
 * **Export.** *Export…* writes the shown pinned curves (current mode, without log and offset) as
-  tab-separated q/I column pairs with a header listing the frames.
-* **Not saved.** Pinned frames are not kept between sessions.
+  tab-separated q/I column pairs with a header listing the frames and the frames averaged.
+* **Not saved.** Pinned frames are not kept between sessions (the averaging window and the automatic
+  rule are).
 
 **B12 — Persistence.** Folder, options, enabled phases, q range and window layout are
 stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
@@ -246,6 +270,6 @@ Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xrayl
 | Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM) | `python tests/test_core.py` or `python -m pytest -q` |
 | Calibration and Le Bail (R3, R5, R6), with rietx | `.venv-refine\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
-| Frame comparison B15 (two scans, modes, waterfall, export, go-to) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
+| Frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |

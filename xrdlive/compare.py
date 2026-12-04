@@ -1,19 +1,26 @@
 """Comparison of diffractograms: frames pinned from any scans, drawn over the current pattern.
 
 A pinned frame keeps its own copy of q and the (gap-filled) raw intensities, so it stays when
-another scan is opened and needs no file access. It is processed with the current intensity
-mode (raw / normalized / SNIP-subtracted), log setting and SNIP window, like the current frame.
+another scan is opened. It can be an average of a window of frames around it (frame f, m before
+and p after: frames f-m … f+p). It is processed with the current intensity mode (raw /
+normalized / SNIP-subtracted), log setting and SNIP window, like the current frame.
+
+Data of the open scan come from memory; frames of other scans are read in the backend thread
+(only the frames needed). A pin whose window is not complete yet (scan still running) is
+completed as the scan grows. An automatic rule can pin chosen frames of every new scan.
 """
 from __future__ import annotations
 
+import itertools
+import json
 import os
 import re
 from dataclasses import dataclass, field
-from typing import List
+from typing import Dict, Iterable, List, Optional
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from . import processing as proc
@@ -21,30 +28,94 @@ from . import processing as proc
 PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#17becf",
            "#bcbd22", "#7f7f7f", "#393b79", "#ad494a", "#637939", "#8c6d31", "#7b4173", "#3182bd"]
 MAX_PINS = 64
+MAX_WIN = 500
+_ids = itertools.count(1)
+
+
+def scan_no(key: str) -> str:
+    m = re.search(r"_(\d{3,6})_p\d", key) or re.search(r"(\d{3,6})(?!.*\d)", key)
+    return m.group(1) if m else key
 
 
 @dataclass
 class Pinned:
     key: str
-    frame: int          # index in the scan (slider position)
-    frame_idx: int      # frame number from the file name
-    q: np.ndarray
-    I: np.ndarray       # gap-filled raw intensity
+    frame: int          # centre frame: index in the scan (slider position)
     color: str
+    minus: int = 0      # frames averaged before the centre
+    plus: int = 0       # frames averaged after the centre
+    auto: bool = False  # added by the automatic rule for new scans
+    id: int = field(default_factory=lambda: next(_ids))
+    q: Optional[np.ndarray] = None
+    I: Optional[np.ndarray] = None   # gap-filled raw intensity (mean over the frames used)
+    frame_idx: int = 0  # frame number from the file name (centre frame)
+    lo: int = -1        # frames actually averaged: lo … hi (n of them)
+    hi: int = -1
+    n: int = 0
+    n_frames: int = 0   # frames the scan had when the data were taken
+    gen: int = 0        # bumped when the window changes; older results are dropped
+    pending: bool = False
+    error: str = ""
     bg: dict = field(default_factory=dict)  # SNIP window (points) -> background
 
     @property
+    def want_lo(self) -> int:
+        return max(0, self.frame - self.minus)
+
+    @property
+    def want_hi(self) -> int:
+        return self.frame + self.plus
+
+    @property
+    def averaged(self) -> bool:
+        return self.minus > 0 or self.plus > 0
+
+    @property
+    def complete(self) -> bool:
+        return (self.q is not None and self.lo == self.want_lo and self.hi == self.want_hi
+                and self.n == self.want_hi - self.want_lo + 1)
+
+    def set_data(self, q, I, lo, hi, n, n_frames, frame_idx=None):
+        self.q, self.I = np.asarray(q, float), np.asarray(I, float)
+        self.lo, self.hi, self.n, self.n_frames = int(lo), int(hi), int(n), int(n_frames)
+        if frame_idx is not None:
+            self.frame_idx = int(frame_idx)
+        self.bg = {}
+        self.error = ""
+
+    @property
+    def window_text(self) -> str:
+        if not self.averaged:
+            return ""
+        return f"avg {self.want_lo}–{self.want_hi} (−{self.minus}/+{self.plus})"
+
+    @property
     def label(self) -> str:
-        return f"{self.key}  frame {self.frame} (#{self.frame_idx:04d})"
+        s = ("[auto] " if self.auto else "") + f"{self.key}  frame {self.frame}"
+        if self.q is not None and not self.averaged:
+            s += f" (#{self.frame_idx:04d})"
+        if self.averaged:
+            s += "  " + self.window_text
+        if self.q is None:
+            s += "  — " + (self.error or ("loading…" if self.pending else "waiting for frames"))
+        elif not self.complete:
+            s += f"  — have {self.lo}–{self.hi} ({self.n} frames), waiting for more"
+        return s
 
     @property
     def short(self) -> str:
-        m = re.search(r"_(\d{3,6})_p\d", self.key) or re.search(r"(\d{3,6})(?!.*\d)", self.key)
-        return f"{m.group(1) if m else self.key} f{self.frame}"
+        s = f"{scan_no(self.key)} f{self.frame}"
+        if self.averaged:
+            s += f"[{self.want_lo}-{self.want_hi}]"
+        return s
 
 
-def parse_frames(text: str, n: int) -> List[int]:
-    """'0, 40, 80-120:20, -1' -> frame indices (0-based, -1 = last), clipped to the scan."""
+def parse_frames(text: str, n: Optional[int]) -> List[int]:
+    """'0, 40, 80-120:20, -1' -> frame indices (0-based, -1 = last), clipped to a scan of n frames.
+
+    With n = None (frames of scans that do not exist yet) nothing is clipped and negative
+    frames are refused.
+    """
     out = []
     for part in re.split(r"[,\s;]+", text.strip()):
         if not part:
@@ -54,12 +125,169 @@ def parse_frames(text: str, n: int) -> List[int]:
             raise ValueError(f"cannot read {part!r} (use e.g. 0, 40, 80-120:20)")
         a = int(m.group(1))
         if m.group(2) is None:
+            if a < 0 and n is None:
+                raise ValueError(f"{part}: counting from the end (-1 = last) needs a finished scan; "
+                                 "give frame numbers")
             out.append(a % n if a < 0 else a)
         else:
             out.extend(range(a, int(m.group(2)) + 1, int(m.group(3) or 1)))
-    return [f for f in dict.fromkeys(out) if 0 <= f < n]
+    return [f for f in dict.fromkeys(out) if f >= 0 and (n is None or f < n)]
 
 
+def scan_filter(text: str, keys: Iterable[str]) -> List[str]:
+    """Scans matching '101-120, 125, sample_A': numbers and ranges match the scan number,
+    anything else is a part of the name (case ignored). Empty text matches all."""
+    keys = list(keys)
+    parts = [p for p in re.split(r"[,;\s]+", text.strip()) if p]
+    if not parts:
+        return keys
+    nums, words = set(), []
+    for p in parts:
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", p)
+        if m:
+            a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+            nums.update(range(min(a, b), max(a, b) + 1))
+        else:
+            words.append(p.lower())
+    out = []
+    for k in keys:
+        no = scan_no(k)
+        if (no.isdigit() and int(no) in nums) or any(w in k.lower() for w in words):
+            out.append(k)
+    return out
+
+
+# =========================================================================== dialog
+class ApplyDialog(QtWidgets.QDialog):
+    """Pin the same frames (and averaging window) in many scans, and optionally in new scans."""
+
+    def __init__(self, parent, sources: Dict, frames: str, minus: int, plus: int, auto: dict):
+        super().__init__(parent)
+        self.setWindowTitle("Pin frames in other scans")
+        self.resize(460, 560)
+        self.sources = sources
+        lay = QtWidgets.QVBoxLayout(self)
+        form = QtWidgets.QGridLayout()
+        self.ed_frames = QtWidgets.QLineEdit(frames)
+        self.ed_frames.setPlaceholderText("e.g. 15  or  0, 40, 80-120:20")
+        self.spin_minus = QtWidgets.QSpinBox(minimum=0, maximum=MAX_WIN, value=minus)
+        self.spin_plus = QtWidgets.QSpinBox(minimum=0, maximum=MAX_WIN, value=plus)
+        self.spin_minus.setPrefix("−")
+        self.spin_plus.setPrefix("+")
+        form.addWidget(QtWidgets.QLabel("Frames"), 0, 0)
+        form.addWidget(self.ed_frames, 0, 1, 1, 3)
+        form.addWidget(QtWidgets.QLabel("Average"), 1, 0)
+        form.addWidget(self.spin_minus, 1, 1)
+        form.addWidget(self.spin_plus, 1, 2)
+        self.lbl_win = QtWidgets.QLabel()
+        form.addWidget(self.lbl_win, 1, 3)
+        lay.addLayout(form)
+
+        lay.addWidget(QtWidgets.QLabel("Scans (type numbers like 101-120 or part of a name, Enter ticks them):"))
+        self.ed_filter = QtWidgets.QLineEdit()
+        self.ed_filter.setPlaceholderText("filter: 101-120, 125, sample_A")
+        lay.addWidget(self.ed_filter)
+        self.list = QtWidgets.QListWidget()
+        for k in sorted(sources):
+            it = QtWidgets.QListWidgetItem(f"{k}   ({sources[k].n_frames} frames)")
+            it.setData(Qt.UserRole, k)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked)
+            self.list.addItem(it)
+        lay.addWidget(self.list, 1)
+        row = QtWidgets.QHBoxLayout()
+        self.btn_tick = QtWidgets.QPushButton("Tick shown")
+        self.btn_untick = QtWidgets.QPushButton("Untick all")
+        row.addWidget(self.btn_tick)
+        row.addWidget(self.btn_untick)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        box = QtWidgets.QGroupBox("New scans")
+        bl = QtWidgets.QGridLayout(box)
+        self.chk_auto = QtWidgets.QCheckBox("Also pin these frames in every new scan, as it comes in")
+        self.chk_auto.setChecked(bool(auto.get("on")))
+        self.spin_keep = QtWidgets.QSpinBox(minimum=1, maximum=50, value=int(auto.get("keep", 10)))
+        self.spin_keep.setSuffix(" newest scans")
+        bl.addWidget(self.chk_auto, 0, 0, 1, 2)
+        bl.addWidget(QtWidgets.QLabel("keep the pins of the"), 1, 0)
+        bl.addWidget(self.spin_keep, 1, 1)
+        lay.addWidget(box)
+
+        self.lbl_info = QtWidgets.QLabel()
+        self.lbl_info.setWordWrap(True)
+        lay.addWidget(self.lbl_info)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.button(QtWidgets.QDialogButtonBox.Ok).setText("Pin")
+        bb.accepted.connect(self._accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.bb = bb
+
+        self.ed_filter.textChanged.connect(self._filter)
+        self.ed_filter.returnPressed.connect(self.tick_shown)
+        self.btn_tick.clicked.connect(self.tick_shown)
+        self.btn_untick.clicked.connect(lambda: self._set_all(Qt.Unchecked))
+        for sig in (self.ed_frames.textChanged, self.spin_minus.valueChanged, self.spin_plus.valueChanged,
+                    self.list.itemChanged, self.chk_auto.toggled):
+            sig.connect(lambda *_: self._update_info())
+        self._update_info()
+
+    def _filter(self, text):
+        keep = set(scan_filter(text, self.sources))
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            it.setHidden(it.data(Qt.UserRole) not in keep)
+
+    def tick_shown(self):
+        self.list.blockSignals(True)
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            if not it.isHidden():
+                it.setCheckState(Qt.Checked)
+        self.list.blockSignals(False)
+        self._update_info()
+
+    def _set_all(self, state):
+        self.list.blockSignals(True)
+        for i in range(self.list.count()):
+            self.list.item(i).setCheckState(state)
+        self.list.blockSignals(False)
+        self._update_info()
+
+    def keys(self) -> List[str]:
+        return [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())
+                if self.list.item(i).checkState() == Qt.Checked]
+
+    def _update_info(self):
+        m, p = self.spin_minus.value(), self.spin_plus.value()
+        self.lbl_win.setText("single frame" if m == p == 0 else f"= frames f−{m} … f+{p} ({m + p + 1})")
+        try:
+            frames = parse_frames(self.ed_frames.text(), None if self.chk_auto.isChecked() else 10 ** 9)
+            err = "" if frames else "no frames given"
+        except ValueError as e:
+            frames, err = [], str(e)
+        keys = self.keys()
+        if err:
+            msg = f"<span style='color:#c00'>{err}</span>"
+        else:
+            msg = f"{len(keys)} scans ticked × {len(frames)} frame(s)."
+            if self.chk_auto.isChecked():
+                msg += " New scans will get the same pins automatically."
+        self.lbl_info.setText(msg)
+        self.bb.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(
+            not err and (bool(keys) or self.chk_auto.isChecked()))
+
+    def _accept(self):
+        self.accept()
+
+    def result_dict(self) -> dict:
+        return dict(frames=self.ed_frames.text().strip(), minus=self.spin_minus.value(),
+                    plus=self.spin_plus.value(), keys=self.keys(), auto=self.chk_auto.isChecked(),
+                    keep=self.spin_keep.value())
+
+
+# =========================================================================== panel
 class ComparePanel(QtWidgets.QGroupBox):
     """Group box in the control dock of MainWindow `win`; draws in win.p1 and win.p3."""
 
@@ -70,21 +298,46 @@ class ComparePanel(QtWidgets.QGroupBox):
         self.items = []          # PlotDataItems in the pattern, parallel to self.pins
         self.hm_marks = []       # frame markers in the heatmap
         self._step = 0.0
+        try:
+            self.auto = json.loads(win.settings.value("cmp_auto", "{}", str))
+        except Exception:
+            self.auto = {}
+        self.auto = dict(dict(on=False, frames="", minus=0, plus=0, keep=10), **self.auto)
+
         gl = QtWidgets.QGridLayout(self)
         self.btn_pin = QtWidgets.QPushButton("Pin current frame (P)")
-        self.btn_pin.setToolTip("Add the frame shown now to the comparison. It stays when you open another scan.")
+        self.btn_pin.setToolTip("Add the frame shown now to the comparison (with the averaging window below). "
+                                "It stays when you open another scan.")
         self.ed_frames = QtWidgets.QLineEdit()
         self.ed_frames.setPlaceholderText("frames of this scan, e.g. 0, 40, 80-120:20")
         self.ed_frames.setToolTip("Frame positions as on the slider (0 = first, -1 = last); a-b:step for a series")
         self.btn_add = QtWidgets.QPushButton("Add")
+        self.spin_minus = QtWidgets.QSpinBox(minimum=0, maximum=MAX_WIN, value=int(win.settings.value("cmp_minus", 0)))
+        self.spin_plus = QtWidgets.QSpinBox(minimum=0, maximum=MAX_WIN, value=int(win.settings.value("cmp_plus", 0)))
+        self.spin_minus.setPrefix("−")
+        self.spin_plus.setPrefix("+")
+        tip = ("Average each pinned frame f with frames f−m … f+p (0 and 0 = single frame).\n"
+               "Changes the selected pins at once, and is used for the pins you add next.")
+        for sp in (self.spin_minus, self.spin_plus):
+            sp.setToolTip(tip)
+        lbl_avg = QtWidgets.QLabel("average")
+        lbl_avg.setToolTip(tip)
         self.list = QtWidgets.QListWidget()
         self.list.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-        self.list.setToolTip("Untick to hide; double-click to go to that scan and frame")
+        self.list.setToolTip("Untick to hide; select to set its averaging window; double-click to go to "
+                             "that scan and frame; right-click for more")
         self.list.setMinimumHeight(110)
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.btn_remove = QtWidgets.QPushButton("Remove")
         self.btn_clear = QtWidgets.QPushButton("Clear")
         self.btn_export = QtWidgets.QPushButton("Export…")
         self.btn_export.setToolTip("Save the shown comparison curves (as displayed, without offset) to a text file")
+        self.btn_apply = QtWidgets.QPushButton("Pin in other scans…")
+        self.btn_apply.setToolTip("Pin the selected frames (same frame numbers and averaging window) in many "
+                                  "scans at once, e.g. scans 101-120, and optionally in every new scan")
+        self.chk_auto = QtWidgets.QCheckBox()
+        self.chk_auto.setToolTip("Pin these frames automatically in every new scan as it comes in. "
+                                 "Set them with 'Pin in other scans…'.")
         self.spin_off = QtWidgets.QDoubleSpinBox(minimum=0.0, maximum=5.0, value=0.0, singleStep=0.1, decimals=2)
         self.spin_off.setToolTip("Waterfall: shift each pinned curve up by this fraction of the current frame's "
                                  "range in the visible q window (0 = overlaid)")
@@ -95,18 +348,24 @@ class ComparePanel(QtWidgets.QGroupBox):
         gl.addWidget(self.btn_pin, 0, 0, 1, 3)
         gl.addWidget(self.ed_frames, 1, 0, 1, 2)
         gl.addWidget(self.btn_add, 1, 2)
-        gl.addWidget(self.list, 2, 0, 1, 3)
-        gl.addWidget(self.btn_remove, 3, 0)
-        gl.addWidget(self.btn_clear, 3, 1)
-        gl.addWidget(self.btn_export, 3, 2)
-        gl.addWidget(QtWidgets.QLabel("offset"), 4, 0)
-        gl.addWidget(self.spin_off, 4, 1)
-        gl.addWidget(self.chk_legend, 4, 2)
-        gl.addWidget(self.chk_current, 5, 0, 1, 3)
+        gl.addWidget(lbl_avg, 2, 0)
+        gl.addWidget(self.spin_minus, 2, 1)
+        gl.addWidget(self.spin_plus, 2, 2)
+        gl.addWidget(self.list, 3, 0, 1, 3)
+        gl.addWidget(self.btn_remove, 4, 0)
+        gl.addWidget(self.btn_clear, 4, 1)
+        gl.addWidget(self.btn_export, 4, 2)
+        gl.addWidget(self.btn_apply, 5, 0, 1, 3)
+        gl.addWidget(self.chk_auto, 6, 0, 1, 3)
+        gl.addWidget(QtWidgets.QLabel("offset"), 7, 0)
+        gl.addWidget(self.spin_off, 7, 1)
+        gl.addWidget(self.chk_legend, 7, 2)
+        gl.addWidget(self.chk_current, 8, 0, 1, 3)
 
         self.legend = pg.LegendItem(offset=(-10, 10), labelTextSize="8pt")
         self.legend.setParentItem(self.win.p1.getViewBox())
         self.legend.setVisible(False)
+        self._update_auto_text()
 
         self.btn_pin.clicked.connect(self.pin_current)
         self.btn_add.clicked.connect(self.add_frames)
@@ -114,8 +373,14 @@ class ComparePanel(QtWidgets.QGroupBox):
         self.btn_remove.clicked.connect(self.remove_selected)
         self.btn_clear.clicked.connect(self.clear)
         self.btn_export.clicked.connect(self.export)
+        self.btn_apply.clicked.connect(self.open_apply_dialog)
+        self.chk_auto.clicked.connect(self._auto_clicked)
+        self.spin_minus.valueChanged.connect(self._window_changed)
+        self.spin_plus.valueChanged.connect(self._window_changed)
         self.list.itemChanged.connect(lambda *_: self.win._auto_y_full())
         self.list.itemDoubleClicked.connect(self._goto)
+        self.list.itemSelectionChanged.connect(self._selection_changed)
+        self.list.customContextMenuRequested.connect(self._context_menu)
         self.spin_off.valueChanged.connect(lambda *_: self.win._auto_y_full())
         self.chk_current.toggled.connect(lambda *_: self.win._auto_y_full())
         self.chk_legend.toggled.connect(lambda *_: self.win._auto_y_full())
@@ -128,42 +393,119 @@ class ComparePanel(QtWidgets.QGroupBox):
                 return c
         return PALETTE[len(self.pins) % len(PALETTE)]
 
-    def _add(self, frames):
+    def _new_pin(self, key, frame, minus, plus, auto=False) -> Optional[Pinned]:
+        if any(p.key == key and p.frame == frame and p.minus == minus and p.plus == plus for p in self.pins):
+            return None
+        if len(self.pins) >= MAX_PINS:
+            self.win.statusBar().showMessage(f"At most {MAX_PINS} pinned frames", 6000)
+            return None
+        p = Pinned(key, int(frame), self._next_color(), int(minus), int(plus), auto)
+        self.pins.append(p)
+        it = QtWidgets.QListWidgetItem()
+        it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+        it.setCheckState(Qt.Checked)
+        it.setForeground(QtGui.QColor(p.color))
+        self.list.blockSignals(True)
+        self.list.addItem(it)
+        self.list.blockSignals(False)
+        curve = pg.PlotDataItem(pen=pg.mkPen(p.color, width=1.2))
+        curve.setZValue(9)
+        curve.setVisible(False)
+        self.win.p1.addItem(curve, ignoreBounds=True)
+        self.items.append(curve)
+        self._update_item(p)
+        return p
+
+    def _row(self, p: Pinned) -> int:
+        for i, x in enumerate(self.pins):
+            if x is p:
+                return i
+        return -1
+
+    def _update_item(self, p: Pinned):
+        r = self._row(p)
+        if r < 0:
+            return
+        it = self.list.item(r)
+        self.list.blockSignals(True)
+        it.setText(p.label)
+        src = self.win.sources.get(p.key)
+        tip = src.path if src is not None else p.key
+        if p.q is not None and p.averaged:
+            tip += f"\naveraged frames {p.lo}–{p.hi} ({p.n})"
+        if p.auto:
+            tip += "\nadded automatically for a new scan"
+        it.setToolTip(tip)
+        self.list.blockSignals(False)
+
+    def _fill(self, pins: List[Pinned]):
+        """Get the data of these pins: from memory for the open scan, else from the backend."""
         w = self.win
-        sc = w.scan
-        if sc is None:
-            return 0
-        F = w._filled()
-        have = {(p.key, p.frame) for p in self.pins}
-        n = 0
-        for f in frames:
-            if (sc.key, f) in have:
-                continue
-            if len(self.pins) >= MAX_PINS:
-                w.statusBar().showMessage(f"At most {MAX_PINS} pinned frames", 5000)
-                break
-            p = Pinned(sc.key, f, int(sc.frame_idx[f]), np.array(sc.q, float), np.array(F[f], float),
-                       self._next_color())
-            self.pins.append(p)
-            it = QtWidgets.QListWidgetItem(p.label)
-            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-            it.setCheckState(Qt.Checked)
-            it.setForeground(QtGui.QColor(p.color))
-            it.setToolTip(sc.source.path)
-            self.list.blockSignals(True)
-            self.list.addItem(it)
-            self.list.blockSignals(False)
-            curve = pg.PlotDataItem(pen=pg.mkPen(p.color, width=1.2))
-            curve.setZValue(9)
-            w.p1.addItem(curve, ignoreBounds=True)
-            self.items.append(curve)
-            n += 1
+        jobs = []
+        for p in pins:
+            if w.scan is not None and p.key == w.scan.key:
+                self._compute_local(p)
+            else:
+                p.pending = True
+                jobs.append(dict(id=p.id, gen=p.gen, key=p.key, frame=p.frame, lo=p.want_lo, hi=p.want_hi))
+                self._update_item(p)
+        if jobs:
+            w.sigFetch.emit(jobs)
         w._auto_y_full()
-        return n
+
+    def _compute_local(self, p: Pinned):
+        sc = self.win.scan
+        F = self.win._filled()
+        n = sc.n_frames
+        lo, hi = p.want_lo, min(p.want_hi, n - 1)
+        if lo <= hi:
+            c = p.frame if p.frame < n else lo
+            p.set_data(sc.q, F[lo:hi + 1].mean(axis=0), lo, hi, hi - lo + 1, n, sc.frame_idx[c])
+        p.n_frames = n
+        p.pending = False
+        self._update_item(p)
+
+    def on_fetched(self, results):
+        """Backend results (GUI thread)."""
+        byid = {p.id: p for p in self.pins}
+        for r in results:
+            p = byid.get(r["id"])
+            if p is None or r["gen"] != p.gen:
+                continue
+            p.pending = False
+            p.n_frames = max(p.n_frames, int(r.get("n_frames", 0)))
+            if r.get("ok"):
+                if p.q is None or r["n"] >= p.n:
+                    p.set_data(r["q"], r["I"], r["lo"], r["hi"], r["n"], r["n_frames"], r.get("frame_idx"))
+            elif r.get("error"):
+                p.error = r["error"]
+            self._update_item(p)
+        self.win._auto_y_full()
+
+    def sources_changed(self, srcs: Dict, new_keys):
+        """Folder poll found changes: complete growing pins of other scans; auto-pin new scans."""
+        cur = self.win.scan.key if self.win.scan is not None else None
+        todo = [p for p in self.pins if not p.complete and not p.pending and p.key != cur
+                and p.key in srcs and srcs[p.key].n_frames > p.n_frames]
+        if todo:
+            self._fill(todo)
+        if new_keys and self.auto.get("on") and self.auto.get("frames"):
+            self._auto_pin(sorted(new_keys, key=lambda k: srcs[k].mtime))
+
+    def scan_updated(self, scan):
+        """The open scan was (re)loaded: complete its pins that still miss frames."""
+        todo = [p for p in self.pins if p.key == scan.key and (not p.complete or p.n_frames == 0)]
+        for p in todo:
+            self._compute_local(p)
+        if todo:
+            self.win._auto_y_full()
 
     def pin_current(self):
-        if self.win.scan is not None:
-            self._add([self.win.frame])
+        w = self.win
+        if w.scan is not None:
+            p = self._new_pin(w.scan.key, w.frame, self.spin_minus.value(), self.spin_plus.value())
+            if p is not None:
+                self._fill([p])
 
     def add_frames(self):
         sc = self.win.scan
@@ -174,15 +516,142 @@ class ComparePanel(QtWidgets.QGroupBox):
         except ValueError as e:
             self.win.statusBar().showMessage(str(e), 6000)
             return
-        n = self._add(frames)
-        self.win.statusBar().showMessage(f"Pinned {n} frame(s) of {sc.key}", 4000)
+        new = [p for p in (self._new_pin(sc.key, f, self.spin_minus.value(), self.spin_plus.value())
+                           for f in frames) if p is not None]
+        self._fill(new)
+        self.win.statusBar().showMessage(f"Pinned {len(new)} frame(s) of {sc.key}", 4000)
 
-    def _remove_rows(self, rows):
-        for r in sorted(rows, reverse=True):
+    def apply_to_scans(self, frames_text: str, minus: int, plus: int, keys: Iterable[str]) -> int:
+        """Pin the same frames (with this window) in each of these scans."""
+        new = []
+        for k in sorted(keys):
+            src = self.win.sources.get(k)
+            if src is None or src.n_frames == 0:
+                continue
+            for f in parse_frames(frames_text, src.n_frames):
+                p = self._new_pin(k, f, minus, plus)
+                if p is not None:
+                    new.append(p)
+        self._fill(new)
+        self.win.statusBar().showMessage(f"Pinned {len(new)} frame(s) in {len(set(p.key for p in new))} scans", 6000)
+        return len(new)
+
+    def _auto_pin(self, keys):
+        a = self.auto
+        try:
+            frames = parse_frames(a["frames"], None)
+        except ValueError:
+            return
+        new = []
+        for k in keys:
+            for f in frames:
+                p = self._new_pin(k, f, int(a["minus"]), int(a["plus"]), auto=True)
+                if p is not None:
+                    new.append(p)
+        # keep the automatic pins of the newest `keep` scans only
+        order = list(dict.fromkeys(p.key for p in self.pins if p.auto))
+        old = set(order[:max(0, len(order) - int(a.get("keep", 10)))])
+        if old:
+            self._remove_rows([i for i, p in enumerate(self.pins) if p.auto and p.key in old], redraw=False)
+        new = [p for p in new if self._row(p) >= 0]
+        self._fill(new)
+        if new:
+            self.win.statusBar().showMessage(f"Auto-pinned {len(new)} frame(s) of {', '.join(keys)}", 6000)
+
+    def set_auto(self, on: bool, frames: str = None, minus: int = None, plus: int = None, keep: int = None):
+        a = self.auto
+        a["on"] = bool(on)
+        for k, v in (("frames", frames), ("minus", minus), ("plus", plus), ("keep", keep)):
+            if v is not None:
+                a[k] = v
+        self.win.settings.setValue("cmp_auto", json.dumps(a))
+        self._update_auto_text()
+
+    def _update_auto_text(self):
+        a = self.auto
+        if a.get("frames"):
+            win = f" avg −{a['minus']}/+{a['plus']}" if (a["minus"] or a["plus"]) else ""
+            self.chk_auto.setText(f"auto-pin in new scans: frames {a['frames']}{win}")
+        else:
+            self.chk_auto.setText("auto-pin in new scans (set with 'Pin in other scans…')")
+        self.chk_auto.setChecked(bool(a.get("on")) and bool(a.get("frames")))
+
+    def _auto_clicked(self, on):
+        if on and not self.auto.get("frames"):
+            self.chk_auto.setChecked(False)
+            self.open_apply_dialog(auto=True)
+        else:
+            self.set_auto(on)
+
+    def _selected_pins(self) -> List[Pinned]:
+        return [self.pins[self.list.row(i)] for i in self.list.selectedItems()]
+
+    def open_apply_dialog(self, auto=False):
+        sel = self._selected_pins()
+        w = self.win
+        if sel:
+            frames = ", ".join(str(f) for f in sorted({p.frame for p in sel}))
+            m, pl = sel[0].minus, sel[0].plus
+        elif self.auto.get("frames") and auto:
+            frames, m, pl = self.auto["frames"], int(self.auto["minus"]), int(self.auto["plus"])
+        else:
+            frames = str(w.frame) if w.scan is not None else ""
+            m, pl = self.spin_minus.value(), self.spin_plus.value()
+        a = dict(self.auto, on=self.auto.get("on") or auto)
+        dlg = ApplyDialog(self, w.sources, frames, m, pl, a)
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return
+        r = dlg.result_dict()
+        if r["auto"]:
+            self.set_auto(True, r["frames"], r["minus"], r["plus"], r["keep"])
+        elif self.auto.get("on"):
+            self.set_auto(False)
+        if r["keys"]:
+            self.apply_to_scans(r["frames"], r["minus"], r["plus"], r["keys"])
+
+    # ------------------------------------------------------------------ averaging window
+    def _selection_changed(self):
+        sel = self._selected_pins()
+        if sel:
+            for sp, v in ((self.spin_minus, sel[0].minus), (self.spin_plus, sel[0].plus)):
+                sp.blockSignals(True)
+                sp.setValue(v)
+                sp.blockSignals(False)
+            self._save_window()
+
+    def _save_window(self):
+        self.win.settings.setValue("cmp_minus", self.spin_minus.value())
+        self.win.settings.setValue("cmp_plus", self.spin_plus.value())
+
+    def _window_changed(self, *_):
+        self._save_window()
+        m, pl = self.spin_minus.value(), self.spin_plus.value()
+        todo = []
+        for p in self._selected_pins():
+            if (p.minus, p.plus) != (m, pl):
+                p.minus, p.plus = m, pl
+                p.gen += 1
+                p.n = 0
+                todo.append(p)
+        if todo:
+            self._fill(todo)
+
+    def set_window(self, pins: List[Pinned], minus: int, plus: int):
+        """Set the averaging window of these pins (programmatic use and tests)."""
+        for p in pins:
+            p.minus, p.plus = int(minus), int(plus)
+            p.gen += 1
+            p.n = 0
+        self._fill(list(pins))
+
+    # ------------------------------------------------------------------ list actions
+    def _remove_rows(self, rows, redraw=True):
+        for r in sorted(set(rows), reverse=True):
             self.win.p1.removeItem(self.items[r])
             del self.items[r], self.pins[r]
             self.list.takeItem(r)
-        self.win._auto_y_full()
+        if redraw:
+            self.win._auto_y_full()
 
     def remove_selected(self):
         self._remove_rows([self.list.row(i) for i in self.list.selectedItems()])
@@ -201,9 +670,23 @@ class ComparePanel(QtWidgets.QGroupBox):
         else:
             w.statusBar().showMessage(f"{p.key} is not in the watched folder any more", 5000)
 
+    def _context_menu(self, pos):
+        item = self.list.itemAt(pos)
+        menu = QtWidgets.QMenu(self)
+        if item is not None:
+            if not item.isSelected():
+                self.list.setCurrentItem(item)
+            menu.addAction("Go to this frame", lambda: self._goto(item))
+            menu.addAction("Pin these frames in other scans…", self.open_apply_dialog)
+            menu.addAction("Single frame (no averaging)", lambda: self.set_window(self._selected_pins(), 0, 0))
+            menu.addSeparator()
+            menu.addAction("Remove", self.remove_selected)
+        menu.addAction("Clear all", self.clear)
+        menu.exec(self.list.mapToGlobal(pos))
+
     def _shown(self):
         return [(p, c) for i, (p, c) in enumerate(zip(self.pins, self.items))
-                if self.list.item(i).checkState() == Qt.Checked]
+                if self.list.item(i).checkState() == Qt.Checked and p.q is not None]
 
     # ------------------------------------------------------------------ drawing
     def processed(self, p: Pinned) -> np.ndarray:
@@ -241,7 +724,7 @@ class ComparePanel(QtWidgets.QGroupBox):
             if ref.size:
                 step = self.spin_off.value() * float(ref.max() - ref.min())
         self._step = step
-        for i, (p, c) in enumerate(zip(self.pins, self.items)):
+        for c in self.items:
             c.setVisible(False)
         for k, (p, c) in enumerate(shown):
             c.setData(p.q, w._y(self.processed(p)) + (k + 1) * step)
@@ -256,18 +739,28 @@ class ComparePanel(QtWidgets.QGroupBox):
             self.legend.setVisible(True)
         else:
             self.legend.setVisible(False)
-        # heatmap: mark pinned frames of the open scan
+        # heatmap: mark pinned frames of the open scan (band = averaged frames)
         for m in self.hm_marks:
             w.p3.removeItem(m)
         self.hm_marks = []
         if w.scan is not None:
             for p, _ in shown:
-                if p.key == w.scan.key:
-                    ln = pg.InfiniteLine(pos=p.frame, angle=0, movable=False,
-                                         pen=pg.mkPen(p.color, width=1.2, style=Qt.DashLine))
-                    ln.setZValue(15)
-                    w.p3.addItem(ln, ignoreBounds=True)
-                    self.hm_marks.append(ln)
+                if p.key != w.scan.key:
+                    continue
+                if p.averaged:
+                    col = QtGui.QColor(p.color)
+                    col.setAlpha(45)
+                    band = pg.LinearRegionItem((p.lo - 0.5, p.hi + 0.5), orientation="horizontal",
+                                               movable=False, brush=pg.mkBrush(col),
+                                               pen=pg.mkPen(p.color, width=0.8))
+                    band.setZValue(14)
+                    w.p3.addItem(band, ignoreBounds=True)
+                    self.hm_marks.append(band)
+                ln = pg.InfiniteLine(pos=p.frame, angle=0, movable=False,
+                                     pen=pg.mkPen(p.color, width=1.2, style=Qt.DashLine))
+                ln.setZValue(15)
+                w.p3.addItem(ln, ignoreBounds=True)
+                self.hm_marks.append(ln)
 
     def y_in_window(self, x0, x1):
         """Displayed y values of the shown pinned curves inside the q window (for auto-Y)."""
@@ -300,7 +793,9 @@ class ComparePanel(QtWidgets.QGroupBox):
                 names.append(nm.replace(" ", "_"))
         mode = self.win.cmb_mode.currentText()
         header = (f"xrdlive comparison, intensity mode: {mode} (no log, no offset)\n"
-                  + "\n".join(f"{i + 1}: {p.label}  ({p.short})" for i, (p, _) in enumerate(shown)) + "\n"
+                  + "\n".join(f"{i + 1}: {p.label}  ({p.short})"
+                              + (f"  averaged frames {p.lo}-{p.hi} (n={p.n})" if p.averaged else "")
+                              for i, (p, _) in enumerate(shown)) + "\n"
                   + "\t".join(names))
         np.savetxt(path, np.column_stack(cols), delimiter="\t", header=header, fmt="%.6g")
         self.win.statusBar().showMessage(f"Saved {len(shown)} curves to {path}", 6000)

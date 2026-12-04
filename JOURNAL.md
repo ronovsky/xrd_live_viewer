@@ -4,6 +4,49 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-04 — v0.7.0: averaged pins, same frames in many scans, auto-pins for new scans
+
+**Request.** Show a pinned frame as an average with ± limits (frame 15, +3 −2 → mean of frames 13–18),
+per pin. Apply the same frames to many scans (e.g. 101–120) without typing them for each. Optionally
+show them by default for each new incoming scan. Make it user friendly.
+
+**Design.**
+* **One window control.** Two spin boxes, *average* −m/+p, under the frames field. They act on the
+  selected pins (immediately) and on the next pins; selecting a pin loads its window. One control,
+  no separate "apply" step. 0/0 is a single frame.
+* **Reading other scans.** Pins can now refer to scans that are not open. A new backend job
+  (`Backend.fetch`, worker thread) reads only the frames of the window with the new
+  `scanio.load_frames` (a 20-scan batch reads ~6 frames per scan, not whole scans), averages them and
+  returns q and the mean. The GUI keeps no file I/O.
+* **Incomplete windows.** A live scan may not have frame 18 yet. The pin averages what is there, says
+  so in its label and is completed when the scan grows (reload of the open scan, or poll of the others).
+  A generation counter drops results of a window that has since changed.
+* **Batch dialog.** *Pin in other scans…* is prefilled from the selection, so the usual path is: select
+  the pin, open the dialog, type `101-120`, Enter, *Pin*. The filter understands scan-number ranges and
+  name parts.
+* **Automatic rule.** Ticking *Also pin these frames in every new scan* in the dialog stores the rule;
+  a checkbox in the panel shows it and switches it on/off. Only the automatic pins of the newest N
+  scans (default 10) are kept, so a long experiment does not reach the 64-pin limit.
+* **Kept out:** colour gradients for scan series, saving pins between sessions, averaging the current
+  (unpinned) frame.
+
+**Tests.**
+* `tools/compare_test.py` (MA7305 folder, 13 scans) extended; all 28 checks pass:
+  * window on a pin of the open scan equals the mean of the filled frames, heatmap band;
+  * window set through the spin boxes on a selected pin of another scan; the backend average equals
+    the one from a full load;
+  * dialog filter by scan numbers ticks the right scans;
+  * frame 2 (−2/+3) pinned in 3 other scans, data arrive;
+  * a simulated new scan gets the automatic pin (frames 2–4);
+  * window past the last frame: partial, marked waiting; a grown scan triggers a re-read;
+  * no Qt threading warnings.
+* New unit test `test_frame_windows_and_scan_filter`, `load_frames` checked in the I/O test; 19 pass in
+  both venvs. Smoke, live and refinement GUI tests pass.
+* Not tested with a scan actually growing on disk while pins wait (the re-read trigger is tested
+  by simulation).
+
+---
+
 ## 2026-12-04 — v0.6.0: compare frames from several scans
 
 **Request.** Add multiple specific frames from multiple specific scans to compare the diffractograms.

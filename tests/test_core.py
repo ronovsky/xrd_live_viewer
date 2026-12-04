@@ -139,6 +139,30 @@ def test_discover_and_load_dir_and_zip():
     assert a.I.shape == (5, 500) and np.allclose(a.I[:, 0], [100, 101, 102, 103, 104])
     b = scanio.load_scan(srcs["sampleB_0001_0008_p4_lima1"])
     assert list(b.frame_idx) == [0, 1, 2] and np.allclose(b.I[:, 0], [10, 20, 30])
+    # only some frames (comparison of other scans)
+    qq, I, got, idx = scanio.load_frames(srcs["sampleB_0001_0008_p4_lima1"], [2, 1, 9])
+    assert got == [1, 2] and idx == [1, 2] and np.allclose(I[:, 0], [20, 30]) and np.allclose(qq, b.q)
+
+
+def test_frame_windows_and_scan_filter():
+    from xrdlive.compare import Pinned, parse_frames, scan_filter
+    assert parse_frames("15, 40-60:10", None) == [15, 40, 50, 60]      # no clipping for future scans
+    try:
+        parse_frames("-1", None)
+        assert False
+    except ValueError:
+        pass
+    p = Pinned("x_0100_p4", 15, "#000", minus=2, plus=3)
+    assert (p.want_lo, p.want_hi, p.averaged, p.complete) == (13, 18, True, False)
+    p.set_data(np.arange(3), np.ones(3), 13, 16, 4, 17)
+    assert not p.complete and "waiting" in p.label
+    p.set_data(np.arange(3), np.ones(3), 13, 18, 6, 30)
+    assert p.complete and p.short == "0100 f15[13-18]"
+    assert Pinned("a_0001_p4", 1, "#000", minus=5).want_lo == 0
+    keys = [f"s_0001_{n:04d}_p4_lima1" for n in (99, 100, 101, 110, 120, 121)] + ["other_scan"]
+    assert scan_filter("101-120", keys) == keys[2:5]
+    assert scan_filter("99, other", keys) == [keys[0], keys[-1]]
+    assert scan_filter("", keys) == keys
 
 
 def test_truncated_file_is_retried():

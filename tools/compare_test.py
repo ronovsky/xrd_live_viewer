@@ -1,4 +1,5 @@
-"""GUI test of frame comparison: pin frames from two scans, modes, waterfall, export, go-to.
+"""GUI test of frame comparison: pin frames from several scans, modes, waterfall, export, go-to,
+averaging windows (open scan and backend), pinning in other scans, auto-pins for new scans.
 
     python tools/compare_test.py FOLDER_WITH_TWO_OR_MORE_SCANS [screenshot.png]
 """
@@ -14,6 +15,9 @@ import numpy as np  # noqa: E402
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 from PySide6.QtCore import Qt  # noqa: E402
 
+from xrdlive import processing as proc  # noqa: E402
+from xrdlive import scanio  # noqa: E402
+from xrdlive.compare import ApplyDialog, scan_no  # noqa: E402
 from xrdlive.gui import MainWindow  # noqa: E402
 
 warnings = []
@@ -105,6 +109,73 @@ def main():
     cp._goto(cp.list.item(1))
     check(wait(lambda: w.scan is not None and w.scan.key == target.key and w.frame == target.frame, 60, app),
           f"double-click goes to {target.short}")
+
+    # ---- averaging windows
+    cp.list.item(0).setCheckState(Qt.Checked)
+    pa = cp.pins[1]  # of scan a, which is open now
+    cp.set_window([pa], 2, 3)
+    F, n = w._filled(), w.scan.n_frames
+    lo, hi = max(0, pa.frame - 2), min(n - 1, pa.frame + 3)
+    check(pa.lo == lo and pa.hi == hi and np.allclose(pa.I, F[lo:hi + 1].mean(axis=0)),
+          f"open scan: frame {pa.frame} averaged over frames {lo}-{hi}")
+    app.processEvents()
+    bands = [m for m in cp.hm_marks if not hasattr(m, "angle")]
+    check(len(bands) == 1, "heatmap shows the averaged frames as a band")
+    pb = next(p for p in cp.pins if p.key == b)
+    cp.list.clearSelection()
+    cp.list.item(cp._row(pb)).setSelected(True)
+    cp.spin_minus.setValue(1)
+    cp.spin_plus.setValue(1)
+    check(wait(lambda: not pb.pending and pb.n == 3, 60, app), f"window of a selected pin of another scan set with the spin boxes ({pb.short})")
+    old = scanio.MIN_AGE_S
+    scanio.MIN_AGE_S = 0
+    try:
+        ref = scanio.load_scan(w.sources[b])
+    finally:
+        scanio.MIN_AGE_S = old
+    check(np.allclose(pb.I, proc.fill_nan(ref.I[pb.frame - 1:pb.frame + 2]).mean(axis=0), rtol=1e-6),
+          "average of the other scan (read in the backend) matches the full load")
+
+    others = [k for k in keys if k not in (a, b)][:3]
+    fr = max(2, min(w.sources[k].n_frames for k in others) // 2)
+    dlg = ApplyDialog(cp, w.sources, str(fr), 2, 3, cp.auto)
+    nos = {scan_no(k) for k in others}
+    dlg.ed_filter.setText(", ".join(sorted(nos)))
+    dlg.tick_shown()
+    ticked = dlg.keys()
+    check(set(others) <= set(ticked) and all(scan_no(k) in nos for k in ticked),
+          f"dialog: typing scan numbers {', '.join(sorted(nos))} ticks those scans")
+    r = dlg.result_dict()
+    check((r["frames"], r["minus"], r["plus"]) == (str(fr), 2, 3), "dialog returns frames and window")
+    nadd = cp.apply_to_scans(str(fr), 2, 3, others)
+    newp = [p for p in cp.pins if p.key in others]
+    check(nadd == len(others) == len(newp), f"pinned frame {fr} (-2/+3) in {len(others)} other scans")
+    check(wait(lambda: all(not p.pending for p in newp), 120, app)
+          and all(p.q is not None and p.lo == fr - 2 and p.n >= 3 for p in newp),
+          "their averages arrive from the backend")
+
+    c = next((k for k in keys if all(p.key != k for p in cp.pins)), None)
+    if c is not None:
+        cp.set_auto(True, "3", 1, 1, 10)
+        srcs = dict(w.sources)
+        w._sources_updated({k: v for k, v in srcs.items() if k != c})
+        w._sources_updated(srcs)  # c appears as a new scan
+        pc = [p for p in cp.pins if p.key == c]
+        check(len(pc) == 1 and pc[0].auto, f"new scan {c} auto-pinned")
+        check(wait(lambda: not pc[0].pending and pc[0].q is not None, 60, app) and pc[0].n == 3,
+              "auto-pin averages frames 2-4 of the new scan")
+        cp.set_auto(False)
+    # window past the end of a scan: partial average, re-read when the scan grows
+    k = others[0]
+    nk = w.sources[k].n_frames
+    pe = cp._new_pin(k, nk - 1, 1, 2)
+    cp._fill([pe])
+    check(wait(lambda: not pe.pending, 60, app) and pe.q is not None and not pe.complete
+          and "waiting for more" in pe.label, f"window past the last frame: partial ({pe.lo}-{pe.hi}), marked waiting")
+    pe.n_frames -= 1  # pretend the scan had one frame less when it was read
+    cp.sources_changed(w.sources, set())
+    check(pe.pending, "a grown scan triggers a new read of incomplete pins")
+    check(wait(lambda: not pe.pending, 60, app), "re-read finished")
     if shot:
         app.processEvents()
         w.grab().save(shot)

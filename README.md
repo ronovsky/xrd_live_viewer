@@ -53,6 +53,9 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Live measurement | tick *Follow last frame*; *Auto-open newest scan* switches to new scans |
 | Integration mask | shown next to the scan name and in the *Mask* column; turns red if a scan mixes masks |
 | Compare diffractograms | *Compare frames*: *Pin current frame* (or P) in any scan, or type frames of the open scan (`0, 40, 80-120:20`) and *Add*. Open other scans and pin more. *offset* makes a waterfall, double-click jumps to a frame, *Export…* saves the curves |
+| Average frames around a pin | Set *average* −m/+p (e.g. −2/+3 averages frames 13–18 around frame 15). It changes the selected pins and is used for the next pins |
+| Same frames in many scans | Select pins, *Pin in other scans…*, type `101-120` in the filter, Enter, *Pin* |
+| Same frames in every new scan | In that dialog tick *Also pin these frames in every new scan*; the *auto-pin* checkbox in the panel turns it on and off |
 | Colour scale | drag the levels in the histogram to the right of the heatmap |
 
 ## Phase fitting with rietx (optional)

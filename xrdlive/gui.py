@@ -36,6 +36,7 @@ class Backend(QObject):
     scanLoaded = Signal(object)      # scanio.Scan
     message = Signal(str)
     polled = Signal(float, float)    # timestamp, duration
+    framesFetched = Signal(object)   # list of averaged frames for the comparison panel
 
     def __init__(self):
         super().__init__()
@@ -92,6 +93,46 @@ class Backend(QObject):
             if self._timer is not None:
                 self._timer.start(self.poll_ms)
 
+    @Slot(object)
+    def fetch(self, jobs):
+        """Average frame windows of any scans for the comparison panel.
+
+        jobs: list of dicts {id, gen, key, lo, hi}. Only the needed frames are read, unless the
+        scan is already cached in memory. Emits framesFetched with one result per job.
+        """
+        out = []
+        by_key = {}
+        for j in jobs:
+            by_key.setdefault(j["key"], []).append(j)
+        for key, js in by_key.items():
+            src = self.sources.get(key)
+            if src is None:
+                out += [dict(j, ok=False, error="scan not found") for j in js]
+                continue
+            try:
+                sc = self.cache.get(key)
+                if sc is not None and sc.source.signature == src.signature:
+                    q, rows, got = sc.q, sc.I, list(range(sc.n_frames))
+                    idxs = list(sc.frame_idx)
+                else:
+                    want = set()
+                    for j in js:
+                        want.update(range(j["lo"], j["hi"] + 1))
+                    q, rows, got, idxs = scanio.load_frames(src, want)
+            except Exception as e:
+                out += [dict(j, ok=False, error=str(e)) for j in js]
+                continue
+            where = {p: i for i, p in enumerate(got)}
+            for j in js:
+                sel = [p for p in range(j["lo"], j["hi"] + 1) if p in where]
+                r = dict(j, ok=bool(sel) and q is not None, n_frames=src.n_frames)
+                if r["ok"]:
+                    F = proc.fill_nan(rows[[where[p] for p in sel]])
+                    r.update(q=np.array(q, float), I=F.mean(axis=0), lo=sel[0], hi=sel[-1], n=len(sel),
+                             frame_idx=int(idxs[where.get(j.get("frame"), where[sel[0]])]))
+                out.append(r)
+        self.framesFetched.emit(out)
+
     def _load(self, key, force_emit=False):
         src = self.sources.get(key)
         if src is None:
@@ -138,6 +179,7 @@ class FrameSlider(QtWidgets.QSlider):
 class MainWindow(QtWidgets.QMainWindow):
     sigConfigure = Signal(object, int, int)
     sigRequest = Signal(str)
+    sigFetch = Signal(object)
 
     def __init__(self, folder: Optional[str] = None, poll_s: Optional[float] = None,
                  depth: Optional[int] = None, phases_path: Optional[str] = None,
@@ -494,6 +536,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._wthread.started.connect(self.backend.start)
         self.sigConfigure.connect(self.backend.configure, Qt.QueuedConnection)
         self.sigRequest.connect(self.backend.request, Qt.QueuedConnection)
+        self.sigFetch.connect(self.backend.fetch, Qt.QueuedConnection)
         # Backend signals are emitted in the worker thread. Connect them only to bound
         # methods of this window, queued, so the slots run in the GUI thread. A lambda
         # here would run in the worker thread and touch widgets from there.
@@ -502,6 +545,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.backend.scanLoaded.connect(self._scan_loaded, q)
         self.backend.message.connect(self._backend_message, q)
         self.backend.polled.connect(self._polled, q)
+        self.backend.framesFetched.connect(self._frames_fetched, q)
         self._wthread.start()
         self._configure_backend()
 
@@ -518,6 +562,10 @@ class MainWindow(QtWidgets.QMainWindow):
     @Slot(str)
     def _backend_message(self, m):
         self.statusBar().showMessage(m, 6000)
+
+    @Slot(object)
+    def _frames_fetched(self, results):
+        self.compare.on_fetched(results)
 
     @Slot(float, float)
     def _polled(self, t, dt):
@@ -557,6 +605,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tree.blockSignals(False)
 
         new_keys = set(srcs) - old_keys
+        self.compare.sources_changed(srcs, set() if self._first_sources else new_keys)
         if order:
             newest = order[0].key
             if self.current_key is None or self.current_key not in srcs:
@@ -608,6 +657,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.set_frame(nf - 1)
         else:
             self.set_frame(min(self.frame, nf - 1), force=True)
+        self.compare.scan_updated(scan)
 
     # ------------------------------------------------------------------ processing
     def _filled(self):

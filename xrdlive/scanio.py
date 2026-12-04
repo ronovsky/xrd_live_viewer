@@ -325,6 +325,47 @@ def _read_member(src: ScanSource, member: str, zf: Optional[zipfile.ZipFile]) ->
         return f.read()
 
 
+def load_frames(src: ScanSource, positions: Iterable[int]):
+    """Read only the frames at these positions of src.members (slider positions).
+
+    Returns (q, I (k, nq) float32 with NaN for empty bins, positions read, frame numbers).
+    Frames that cannot be read yet (still being written) are left out. q is None if none were read.
+    """
+    pos = [p for p in sorted(set(int(p) for p in positions)) if 0 <= p < len(src.members)]
+    zf = zipfile.ZipFile(src.path) if src.kind == "zip" and pos else None
+    q_ref, rows, got, idxs = None, [], [], []
+    try:
+        now = time.time()
+        for p in pos:
+            idx, m = src.members[p]
+            try:
+                if src.kind == "dir" and now - os.path.getmtime(m) < MIN_AGE_S:
+                    continue
+                arr, md = parse_xy_bytes(_read_member(src, m, zf))
+                q = _to_q(arr[:, 0], md)
+                nb = md.get("nbpt_rad", "")
+                if nb.isdigit() and int(nb) != len(q):
+                    raise ValueError("truncated file")
+            except (ValueError, OSError, KeyError, zipfile.BadZipFile):
+                continue
+            if q_ref is None:
+                q_ref = q
+            elif q.shape != q_ref.shape:
+                if len(q) < len(q_ref):
+                    continue
+                arr = np.column_stack([q_ref, np.interp(q_ref, q, arr[:, 1])])
+            I = arr[:, 1].astype(np.float32)
+            I[I <= 0] = np.nan
+            rows.append(I)
+            got.append(p)
+            idxs.append(idx)
+    finally:
+        if zf is not None:
+            zf.close()
+    I_all = np.vstack(rows) if rows else np.zeros((0, 0), np.float32)
+    return (None if q_ref is None else np.asarray(q_ref, float)), I_all, got, idxs
+
+
 def load_scan(src: ScanSource, prev: Optional[Scan] = None) -> Scan:
     """Load a scan; if `prev` is given, only frames not yet in `prev` are read."""
     t0 = time.time()
