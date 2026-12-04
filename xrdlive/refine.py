@@ -139,7 +139,9 @@ def _from_iso(s: str) -> float:
 # --------------------------------------------------------------------------- structures
 def cif_text(name: str, space_group: str, cell: Sequence[float], asym) -> str:
     a, b, c, al, be, ga = cell
-    t = (f"data_{name.replace(' ', '_')}\n_cell_length_a {a}\n_cell_length_b {b}\n_cell_length_c {c}\n"
+    # CIF 1.1 block names are ASCII (α-Ti, δ-TiH2 failed); the phase keeps its real name after reading
+    block = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "_-")) else "_" for ch in name) or "phase"
+    t = (f"data_{block}\n_cell_length_a {a}\n_cell_length_b {b}\n_cell_length_c {c}\n"
          f"_cell_angle_alpha {al}\n_cell_angle_beta {be}\n_cell_angle_gamma {ga}\n"
          f"_symmetry_space_group_name_H-M '{space_group}'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n"
          "_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n_atom_site_B_iso_or_equiv\n")
@@ -347,6 +349,21 @@ class FitOutput:
     params: Dict[str, Tuple[float, Optional[float]]] = field(default_factory=dict)
     phases: Dict[str, dict] = field(default_factory=dict)
     profile_note: str = ""
+    # Le Bail extras (empty for calibrations)
+    phase_curves: Dict[str, np.ndarray] = field(default_factory=dict)
+    ticks: Dict[str, dict] = field(default_factory=dict)
+    stats: dict = field(default_factory=dict)
+    summary: str = ""
+    regions: List[dict] = field(default_factory=list)
+    unmatched: List[dict] = field(default_factory=list)
+    unmatched_calc: List[dict] = field(default_factory=list)
+    diag_rows: List[dict] = field(default_factory=list)
+    candidates: List[dict] = field(default_factory=list)
+    choice: str = ""
+    checks: List[Tuple[str, str]] = field(default_factory=list)
+    background_note: str = ""
+    rietx_verdict: str = ""
+    suggestions: List[str] = field(default_factory=list)
 
 
 def _diag_lines(r) -> List[str]:
@@ -420,38 +437,229 @@ def size_nm_from_lor(lor_size_deg: float, wl: float) -> Optional[float]:
     return 0.9 * wl / np.radians(lor_size_deg) / 10.0
 
 
-def lebail(q, I, sigma, meta: dict, phases: Sequence[dict], profile: InstrumentProfile,
-           q_range=None, median: int = 0, refine_size: bool = True, note: str = "",
-           cell_tol: float = 0.02, min_size_nm: float = 2.0) -> FitOutput:
-    """Le Bail fit of one pattern with the instrument profile held fixed.
+#: fit options of the Le Bail job. Terms: "fit" (refined), "fix" (held at the start value: size and
+#: strain then add no broadening), "auto" (fitted with and without; kept only if it lowers the BIC
+#: and is > 3 esd, the contract's rule 4). Background: "auto" = rietx's own Chebyshev order choice
+#: (BIC on the channels between peaks + Durbin–Watson stop), or a number of Chebyshev terms.
+FIT_DEFAULTS = dict(cell="fit", size="auto", strain="auto", zero="fix", bg="auto", bg_terms=8, seed_bg=True)
+SIGNIF = 3.0          # a refined term must be > SIGNIF esd to be called measured
+RWP_IMMATURE = 0.35   # rietx: above this the fit is "immature" (model or start wrong)
+DW_SYSTEMATIC = 1.0   # Durbin–Watson below this = the residual is a structure, not noise
+UNMATCHED_REL = 0.02  # an unexplained peak counts if ≥ 2 % of the strongest net peak
+OFF_SHARE = 0.2       # misfit between the peaks counts if it carries > 20 % of χ²
+DBIC_CLEAR = 10.0    # ΔBIC above this = "clearly better" (Kass & Raftery: very strong)
 
-    Refines per phase: scale (Le Bail intensities), cell, and — if `refine_size` — the Lorentzian
-    size broadening on top of the instrument. Zero shift is the calibration's (held): a sample not at
-    the calibrant position shows up as a lattice-parameter offset.
-    """
-    require_rietx()
-    wl = scanio.wavelength_A(meta) or profile.wavelength_A
+
+def _effective_bic(st, f: float) -> float:
+    """BIC on effective points N_eff = N/f² (f = esd inflation for serial correlation), as in the
+    IrOx journal: neighbouring channels of an integrated pattern are not independent. The misfit
+    term N_eff·ln(χ²/N) does not trust the absolute σ (pyFAI σ are often far too small)."""
+    n, k = st.n_points, st.n_free_parameters
+    chi2_tot = float(st.chi2) * max(1, n - k)
+    n_eff = max(2.0, n / max(1.0, f) ** 2)
+    return n_eff * np.log(max(chi2_tot, 1e-300) / n) + k * np.log(n_eff)
+
+
+def _background(data, wl, opts, tth_lim):
+    """(rietx background, description)."""
+    if str(opts.get("bg", "auto")) == "auto":
+        ch = rx.auto_background(data, kind="chebyshev", wavelength=wl, two_theta_limits=tth_lim, seed=True)
+        return ch.background, f"auto: {len(ch.background.coefficients)} Chebyshev terms (rietx BIC + Durbin–Watson)"
+    n = int(max(1, int(opts.get("bg_terms", 8))))
+    bg = rx.BackgroundChebyshev(coefficients=[rx.Parameter(value=0.0) for _ in range(n)])
+    if opts.get("seed_bg", True):
+        bg.coefficients[0].value = float(np.percentile(np.asarray(data.intensity, float), 20))
+    return bg, f"{n} Chebyshev terms (set by hand)"
+
+
+def _fit_once(phases, profile, wl, data, bg, opts, size_on, strain_on, cell_tol, lor_max):
     st = make_structure(phases)
     # guard rails for unattended per-frame fits: a weak phase must not wander to another phase's
     # peaks or turn into a broad hump that soaks up the background (set before Refinement copies st)
-    lor_max = float(np.degrees(0.9 * wl / (min_size_nm * 10.0)))
     for ph in st.phases:
         for k in ("a", "b", "c"):
             par = getattr(ph.cell, k)
             par.min, par.max = par.value * (1 - cell_tol), par.value * (1 + cell_tol)
         ph.lor_size.max = lor_max
-    ref = rx.Refinement(st, profile.to_instrument(wl), history=False)
-    ref.hold(["instrument.profile.*", "instrument.zero_shift"])
+        ph.lor_size.min = 0.0
+        ph.lor_strain.min = 0.0
+    inst = profile.to_instrument(wl)
+    inst.background = bg.model_copy(deep=True)
+    ref = rx.Refinement(st, inst, history=False)
+    hold = ["instrument.profile.*"]
+    if opts.get("zero") != "fit":
+        hold.append("instrument.zero_shift")
+    ref.hold(hold)
+    cell_on = opts.get("cell", "fit") != "fix"
+    if not cell_on:
+        ref.hold("phases.*.cell.*")
     base = ["phases.*.scale", "instrument.background.*"]
-    stages = [rx.Stage(name="scale_bg", turn_on=base),
-              rx.Stage(name="cell", turn_on=base + ["phases.*.cell.*"])]
-    if refine_size:
-        stages.append(rx.Stage(name="size", turn_on=base + ["phases.*.cell.*", "phases.*.lor_size"]))
-    data = make_pattern(q, I, sigma, wl, q_range, median)
-    t0 = time.time()
+    stages = [rx.Stage(name="scale_bg", turn_on=base)]
+    cell = ["phases.*.cell.*"] if cell_on else []
+    if cell_on:
+        stages.append(rx.Stage(name="cell", turn_on=base + cell))
+    extra = (["phases.*.lor_size"] if size_on else []) + (["phases.*.lor_strain"] if strain_on else []) \
+        + (["instrument.zero_shift"] if opts.get("zero") == "fit" else [])
+    if extra:
+        stages.append(rx.Stage(name="broadening", turn_on=base + cell + extra))
     r = ref.fit(data, mode="lebail", plan=rx.RefinementPlan(stages=stages), telemetry=False)
+    return ref, r
+
+
+def _choices(v):
+    return {"fit": [True], "fix": [False]}.get(v, [True, False])
+
+
+def lebail(q, I, sigma, meta: dict, phases: Sequence[dict], profile: InstrumentProfile,
+           q_range=None, median: int = 0, refine_size: bool = True, note: str = "",
+           cell_tol: float = 0.02, min_size_nm: float = 2.0, options: Optional[dict] = None) -> FitOutput:
+    """Le Bail fit of one pattern with the instrument profile held fixed.
+
+    Per phase: Le Bail intensities, cell, and (by `options`) the Lorentzian size and strain
+    broadening on top of the instrument; optionally the zero shift. With "auto" terms every
+    combination is fitted and compared (effective BIC, > 3 esd rule). The result carries the
+    background and each phase's curve, the reflection positions, rietx's misfit regions and
+    unmatched peaks, and a list of quality checks (`checks`).
+    """
+    require_rietx()
+    opts = dict(FIT_DEFAULTS, **(options or {}))
+    if not refine_size and "size" not in (options or {}):
+        opts["size"] = "fix"
+    wl = scanio.wavelength_A(meta) or profile.wavelength_A
+    lor_max = float(np.degrees(0.9 * wl / (min_size_nm * 10.0)))
+    data = make_pattern(q, I, sigma, wl, q_range, median)
+    tth = np.asarray(data.two_theta, float)
+    bg, bg_note = _background(data, wl, opts, (float(tth.min()), float(tth.max())))
+    t0 = time.time()
+    runs = []
+    for size_on in _choices(opts["size"]):
+        for strain_on in _choices(opts["strain"]):
+            try:
+                ref, r = _fit_once(phases, profile, wl, data, bg, opts, size_on, strain_on, cell_tol, lor_max)
+            except Exception as e:  # one failing candidate must not lose the others
+                runs.append(dict(size=size_on, strain=strain_on, error=f"{type(e).__name__}: {e}"))
+                continue
+            runs.append(dict(size=size_on, strain=strain_on, ref=ref, r=r))
+    ok_runs = [x for x in runs if "r" in x]
+    if not ok_runs:
+        raise RuntimeError("every fit failed: " + "; ".join(x["error"] for x in runs))
+    f = max(float(x["r"].statistics.esd_inflation or 1.0) for x in ok_runs)
+    micro = {}
+    for x in ok_runs:
+        x["bic"] = _effective_bic(x["r"].statistics, f)
+        x["micro"] = _micro(x["ref"], x["r"])
+    best = min(x["bic"] for x in ok_runs)
+    for x in ok_runs:
+        x["dbic"] = x["bic"] - best
+
+    # choice: lowest BIC. An "auto" term that is not > 3 esd in some phase is dropped when the same
+    # model without it is not clearly worse (ΔBIC < DBIC_CLEAR); if the BIC clearly needs it, it is
+    # kept and flagged (the IrOx journal's "required by ΔBIC, < 3 esd")
+    def weak(x, kind):
+        return any(t["kind"] == kind and not t["significant"] for m in x["micro"].values() for t in m)
+
+    chosen = min(ok_runs, key=lambda x: x["bic"])
+    why = "lowest BIC"
+    for kind in ("strain", "size"):
+        if opts[kind] == "auto" and chosen[kind] and weak(chosen, kind):
+            alt = [x for x in ok_runs if x[kind] is False
+                   and all(x[k2] == chosen[k2] for k2 in ("size", "strain") if k2 != kind)]
+            if alt and alt[0]["bic"] - chosen["bic"] < DBIC_CLEAR:
+                chosen = alt[0]
+                why = f"{kind} dropped: < {SIGNIF:g} esd and not needed by the BIC (ΔBIC < {DBIC_CLEAR:g})"
+            elif alt:
+                why = (f"lowest BIC; {kind} kept: < {SIGNIF:g} esd in a phase but the BIC needs it "
+                       f"(ΔBIC {alt[0]['bic'] - chosen['bic']:.0f} without it)")
+    ref, r = chosen["ref"], chosen["r"]
     out = _output(ref, r, wl, t0)
     out.profile_note = note
+    _enrich(out, ref, r, wl, phases, opts, chosen, cell_tol, min_size_nm, lor_max)
+    out.background_note = bg_note
+    out.candidates = [dict(size=x["size"], strain=x["strain"], error=x.get("error"),
+                           rwp=float(x["r"].statistics.rwp) if "r" in x else None,
+                           bic=x.get("bic"), dbic=x.get("dbic"), chosen=x is chosen) for x in runs]
+    out.choice = why if len(ok_runs) > 1 else "single model (nothing on auto)"
+    out.checks = assess(out)
+    return out
+
+
+def _micro(ref, r):
+    """Size (nm) and strain (%) per phase from rietx's microstructure reading, with significance."""
+    try:
+        rep = ref.report()
+        ms = rep.microstructure
+    except Exception:
+        return {}
+    out = {}
+    for m in ms or []:
+        rows = []
+        for t in m.terms:
+            if t.path.endswith(("gauss_size", "gauss_strain")) and t.unavailable == "at_zero":
+                continue
+            v, e = t.value, t.esd
+            sig = (v / e) if (v is not None and e) else None
+            if t.kind == "size":
+                val, err = (v / 10.0 if v else None), (e / 10.0 if e else None)  # Å → nm
+            else:
+                val, err = (v * 100 if v is not None else None), (e * 100 if e else None)  # → %
+            rows.append(dict(kind=t.kind, path=t.path, value=val, esd=err, z=sig, unavailable=t.unavailable,
+                             significant=bool(sig is not None and sig > SIGNIF)))
+        out[m.phase_name] = rows
+    return out
+
+
+def _enrich(out, ref, r, wl, phases, opts, chosen, cell_tol, min_size_nm, lor_max):
+    """Curves per phase, ticks, misfit evidence, statistics and per-phase results."""
+    tq = lambda x: tth_to_q(np.asarray(x, float), wl)  # noqa: E731
+    try:
+        vals = dict(ref._answer["values"])
+        _, bgc, parts = ref._model.evaluate_parts(vals)
+        out.phase_curves = {e["name"]: np.asarray(p, float) for e, p in zip(phases, parts)}
+        out.y_bg = np.asarray(bgc, float)
+        support = ref._model.phase_support(vals)
+    except Exception:
+        out.phase_curves, support = {}, [None] * len(phases)
+    out.ticks = {}
+    for n, pos in (r.ticks or {}).items():
+        hk = (r.tick_hkl or {}).get(n) or []
+        out.ticks[n] = dict(q=[float(v) for v in tq(pos)], hkl=["".join(str(i) for i in h) if isinstance(h, (list, tuple))
+                                                              else str(h) for h in hk])
+    st = r.statistics
+    out.stats = dict(rwp=st.rwp, rp=st.rp, rexp=st.rexp, gof=st.gof, chi2_red=st.chi2, dw=st.durbin_watson,
+                     esd_inflation=st.esd_inflation, n_points=st.n_points, n_free=st.n_free_parameters,
+                     bg_terms=len(ref.fitted_instrument.background.coefficients),
+                     bg_min=float(np.nanmin(out.y_bg)), sigma_median=float(np.nanmedian(np.asarray(r.sigma, float))),
+                     zero=float(ref.fitted_instrument.zero_shift.value))
+    try:
+        rep = ref.report()
+        out.summary = ref.summary(report=rep)
+        out.regions = [dict(q0=float(tq(g.two_theta_lo)), q1=float(tq(g.two_theta_hi)), share=float(g.chi2_share),
+                            dmax=float(g.max_abs_delta_over_sigma)) for g in rep.regions]
+        # observed peaks no reflection explains; height relative to the strongest net peak so that a
+        # tiny σ (pyFAI) does not turn ripples into "peaks"; peaks on a modelled flank are excluded
+        net_max = float(np.nanmax(out.y_obs - out.y_bg)) or 1.0
+        sig_med = out.stats.get("sigma_median") or 0.0
+        out.unmatched = [dict(q=float(tq(u.two_theta)), h=float(u.height_over_sigma),
+                              rel=float(u.height_over_sigma * sig_med / net_max))
+                         for u in rep.unmatched if u.kind == "unmatched_obs"
+                         and not (getattr(u, "flank", None) is not None and getattr(u.flank, "on_flank", False))]
+        # calculated peaks the data do not show (a phase absent, or its cell wrong)
+        out.unmatched_calc = [dict(q=float(tq(u.two_theta)), h=float(u.height_over_sigma),
+                                   rel=float(u.height_over_sigma * sig_med / net_max))
+                              for u in rep.unmatched if u.kind == "unmatched_calc"
+                              and not (getattr(u, "flank", None) is not None and getattr(u.flank, "on_flank", False))]
+        be = rep.background
+        out.stats.update(off_chi2_red=getattr(be, "off_region_chi2_reduced", None),
+                         off_dw=getattr(be, "off_region_durbin_watson", None),
+                         off_share=getattr(be, "off_region_chi2_share", None))
+        out.rietx_verdict = rep.abstained_reason or ""
+        out.suggestions = [f"{a.kind}: {a.rationale.split('.')[0]}" for a in (rep.suggested_actions or [])][:6]
+    except Exception as e:
+        out.summary = f"(rietx report failed: {e})"
+    out.diag_rows = [dict(level=str(getattr(d, "level", "")), code=str(getattr(d, "code", "")),
+                          where=str(getattr(d, "where", "") or ""), message=str(getattr(d, "message", "")).split("\n")[0])
+                     for d in (r.diagnostics or [])]
+    micro = chosen.get("micro") or {}
     for i, e in enumerate(phases):
         pre = f"phases.{i}."
         cell = {k: out.params.get(pre + f"cell.{k}") for k in ("a", "b", "c")}
@@ -460,20 +668,116 @@ def lebail(q, I, sigma, meta: dict, phases: Sequence[dict], profile: InstrumentP
         for k in ("a", "c"):
             v = cell[k]
             start = e["cell"][0] if k == "a" or len(e["cell"]) == 1 else e["cell"][2]
-            if v and abs(v[0] / start - 1) > 0.98 * cell_tol:
+            if v and opts.get("cell") != "fix" and abs(v[0] / start - 1) > 0.98 * cell_tol:
                 flags.append(f"cell {k} at the ±{cell_tol:.0%} bound")
-        if refine_size and lor[0] >= 0.98 * lor_max:
+        if chosen["size"] and lor[0] >= 0.98 * lor_max:
             flags.append(f"size at the {min_size_nm:g} nm floor (peaks as broad as allowed)")
+        sup = support[i] if i < len(support) else None
+        if sup is not None and sup < SIGNIF:
+            flags.append(f"phase not seen (support {sup:.1f} σ < {SIGNIF:g})")
+        mrows = micro.get(e["name"], [])
+        size = next((t for t in mrows if t["path"].endswith("lor_size")), None)
+        strain = next((t for t in mrows if t["path"].endswith("lor_strain")), None)
         out.phases[e["name"]] = dict(
             a=cell["a"], b=cell["b"], c=cell["c"], lor_size=lor,
-            size_nm=size_nm_from_lor(lor[0], wl),
-            a_start=e["cell"][0], flags=flags, reliable=not flags)
-    return out
+            size_nm=(size or {}).get("value") if chosen["size"] else None,
+            size_esd=(size or {}).get("esd") if chosen["size"] else None,
+            size_z=(size or {}).get("z") if chosen["size"] else None,
+            strain_pct=(strain or {}).get("value") if chosen["strain"] else None,
+            strain_esd=(strain or {}).get("esd") if chosen["strain"] else None,
+            strain_z=(strain or {}).get("z") if chosen["strain"] else None,
+            support=None if sup is None else float(sup),
+            a_start=e["cell"][0], flags=flags, reliable=not flags,
+            color=e.get("color", ""))
+
+
+def assess(out: FitOutput) -> List[Tuple[str, str]]:
+    """Quality checks of a Le Bail fit, as (level, text) with level ok / warn / bad / info.
+
+    From the IrOx analysis contract and journal: statistics never alone; residual structure
+    (Durbin–Watson, systematic misfit between peaks); unexplained peaks; parameters at bounds;
+    refined terms > 3 esd or held; background below zero (trades with the phase); correlations of
+    size with the background; phase support; model choice by BIC; and always a visual check.
+    """
+    c = []
+    s = out.stats or {}
+    c.append(("info", "Look at the fit (Fit view): line positions, widths and tops, the background "
+                      "between peaks and the difference curve. Statistics alone are not evidence."))
+    rwp, gof = s.get("rwp"), s.get("gof")
+    if rwp is not None:
+        if rwp > RWP_IMMATURE:
+            c.append(("bad", f"Rwp {rwp:.3f} > {RWP_IMMATURE}: the model does not describe the pattern "
+                             "(missing phase, wrong range or start). Values below are not reliable."))
+        else:
+            c.append(("ok", f"Rwp {rwp:.3f}, Rexp {s.get('rexp', 0):.3f}, GoF {gof:.2f} (reported, never used alone)"))
+    strong = sorted([u for u in out.unmatched if u.get("rel", 1) >= UNMATCHED_REL], key=lambda u: -u["rel"])
+    if strong:
+        qs = ", ".join(f"{u['q']:.3f} ({100 * u['rel']:.0f} %)" for u in strong[:8])
+        c.append(("bad", f"{len(strong)} observed peak(s) ≥ {100 * UNMATCHED_REL:g} % of the strongest match no "
+                         f"reflection (q = {qs} Å⁻¹): a phase is missing from the model or the q range includes "
+                         "something else."))
+    weak_n = len(out.unmatched) - len(strong)
+    ghost = sorted([u for u in out.unmatched_calc if u.get("rel", 1) >= UNMATCHED_REL], key=lambda u: -u["rel"])
+    if ghost:
+        qs = ", ".join(f"{u['q']:.3f}" for u in ghost[:8])
+        c.append(("warn", f"{len(ghost)} calculated peak(s) not seen in the data (q = {qs} Å⁻¹): a phase that is "
+                          "not there, or its cell is wrong; Le Bail intensities there should go to zero."))
+    if weak_n:
+        c.append(("info", f"{weak_n} smaller unexplained bump(s) (< {100 * UNMATCHED_REL:g} % of the strongest "
+                          "peak): marked in the Fit view."))
+    dw = s.get("dw")
+    offr, offdw = s.get("off_chi2_red"), s.get("off_dw")
+    if offr is not None and (s.get("off_share") or 0) > OFF_SHARE and (offdw or 0) < DW_SYSTEMATIC:
+        c.append(("warn", f"Between the peaks the residual is systematic ({100 * s['off_share']:.0f} % of χ², "
+                          f"DW {offdw:.2f}): "
+                          f"background too stiff ({s.get('bg_terms')} terms) or a broad component (amorphous, "
+                          "Kapton, liquid) is missing."))
+    elif dw is not None and dw < DW_SYSTEMATIC:
+        c.append(("warn", f"Durbin–Watson {dw:.2f} (2 = noise): the residual has structure; "
+                          f"esds were inflated ×{s.get('esd_inflation', 1):.1f} for it."))
+    if s.get("bg_min") is not None and s.get("sigma_median"):
+        if s["bg_min"] < -3 * s["sigma_median"]:
+            c.append(("warn", "The background goes below zero: it trades with the phase intensities "
+                              "(fewer background terms or a narrower q range)."))
+    for n, d in out.phases.items():
+        for fl in d.get("flags", []):
+            c.append(("bad", f"{n}: {fl}"))
+        for key, lab, unit in (("size", "size", "nm"), ("strain", "microstrain", "%")):
+            v, z = d.get(f"{key}_nm" if key == "size" else f"{key}_pct"), d.get(f"{key}_z")
+            if v is not None and z is not None and z < SIGNIF:
+                c.append(("warn", f"{n}: {lab} {v:.3g} {unit} is only {z:.1f} esd: not determined; fix it."))
+    corr = [r for r in out.diag_rows if r["code"] == "HIGH_CORRELATION" and "phases." in r["where"]
+            and "background" in r["where"]]
+    if corr:
+        c.append(("warn", "Phase broadening correlates with the background "
+                          f"({len(corr)} pairs): size/strain depend on the background model."))
+    for r in out.diag_rows:
+        if r["code"] in ("CELL_RUNAWAY", "SIZE_UNUSUALLY_SMALL", "FLOOR_HIT", "CEILING_HIT", "BOUND_HIT"):
+            c.append(("warn", f"rietx {r['code']} at {r['where']}"))
+        elif r["level"].lower().endswith("error"):
+            c.append(("bad", f"rietx {r['code']}: {r['message'][:120]}"))
+    if len(out.candidates) > 1:
+        c.append(("info", f"Model choice: {out.choice}. ΔBIC (effective points) per model in the table."))
+    if not [x for x in c if x[0] in ("bad", "warn")]:
+        c.append(("ok", "No automatic check failed. Confirm visually."))
+    return c
 
 
 # --------------------------------------------------------------------------- GUI jobs
 def _arr(a):
     return [None if not np.isfinite(v) else float(v) for v in np.asarray(a, float)]
+
+
+def _jsonable(x):
+    if isinstance(x, dict):
+        return {k: _jsonable(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_jsonable(v) for v in x]
+    if isinstance(x, (np.floating, float)):
+        return None if not np.isfinite(x) else float(x)
+    if isinstance(x, (np.integer,)):
+        return int(x)
+    return x
 
 
 def profile_for(meta: dict, when: float, profile_path: Optional[str], dirs: Sequence[str]):
@@ -521,14 +825,22 @@ def run_job(job: dict) -> dict:
         out = lebail(np.asarray(job["q"], float), np.asarray(job["I"], float),
                      None if sig is None else np.asarray(sig, float), meta, ents, pr,
                      tuple(job["q_range"]) if job.get("q_range") else None, int(job.get("median") or 0),
-                     bool(job.get("refine_size", True)), note)
+                     bool(job.get("refine_size", True)), note, options=job.get("options"))
         phases = {}
         for n, d in out.phases.items():
             phases[n] = {k: (list(v) if isinstance(v, tuple) else v) for k, v in d.items()}
         return dict(ok=True, kind=kind, status=out.status, rwp=out.rwp, seconds=out.seconds,
                     profile_path=pr.path, profile_name=pr.name, profile_note=note, mismatch=why,
                     q=_arr(out.q), y_obs=_arr(out.y_obs), y_calc=_arr(out.y_calc), y_bg=_arr(out.y_bg),
-                    phases=phases, diagnostics=[d for d in out.diagnostics if d.startswith(("warning", "error"))])
+                    phases=phases, diagnostics=[d for d in out.diagnostics if d.startswith(("warning", "error"))],
+                    phase_curves={n: _arr(v) for n, v in out.phase_curves.items()}, ticks=out.ticks,
+                    stats=_jsonable(out.stats), summary=out.summary, regions=out.regions, unmatched=out.unmatched, unmatched_calc=out.unmatched_calc,
+                    diag_rows=out.diag_rows, candidates=_jsonable(out.candidates), choice=out.choice,
+                    checks=[list(c) for c in out.checks], background_note=out.background_note,
+                    rietx_verdict=out.rietx_verdict, suggestions=out.suggestions,
+                    options=dict(FIT_DEFAULTS, **(job.get("options") or {})),
+                    sigma=_arr(np.interp(out.q, np.asarray(job["q"], float),
+                                         np.asarray(sig, float))) if sig is not None else None)
     raise ValueError(f"unknown job kind {kind!r}")
 
 
@@ -595,6 +907,9 @@ def main(argv=None):
     lb.add_argument("--q", default=None, help="q range qmin,qmax (Å⁻¹)")
     lb.add_argument("--median", type=int, default=0, help="median filter width (points) against single-grain spots")
     lb.add_argument("--no-size", action="store_true")
+    for k in ("cell", "size", "strain", "zero"):
+        lb.add_argument(f"--{k}", default=None, choices=["fit", "fix", "auto"], help=f"{k}: fit, fix or auto")
+    lb.add_argument("--bg", default=None, help="background: auto or the number of Chebyshev terms")
     lb.add_argument("--profiles", default=DEFAULT_PROFILE_DIR)
     lb.add_argument("--plot", default=None, help="save a PNG of the fit")
     sub.add_parser("job", help="(used by the viewer) read one JSON job on stdin, print the JSON result")
@@ -642,16 +957,31 @@ def main(argv=None):
         print("instrument:", why)
         ents = phase_entries([s.strip() for s in a.phases.split(",") if s.strip()])
         qr = tuple(float(v) for v in a.q.split(",")) if a.q else None
-        out = lebail(sc.q, sc.I[a.frame], sc.sigma[a.frame], meta, ents, pr, qr, a.median, not a.no_size, why)
+        opts = {k: getattr(a, k) for k in ("cell", "size", "strain", "zero") if getattr(a, k)}
+        if a.bg:
+            opts.update(bg="auto") if a.bg == "auto" else opts.update(bg="n", bg_terms=int(a.bg))
+        out = lebail(sc.q, sc.I[a.frame], sc.sigma[a.frame], meta, ents, pr, qr, a.median, not a.no_size, why,
+                     options=opts)
         print(f"{sc.key} frame {a.frame}: {out.status}, Rwp {out.rwp:.4f}, {out.seconds:.1f} s")
         for n, d in out.phases.items():
             cell = "  ".join(f"{k} {v[0]:.5f}±{(v[1] or 0):.5f}" for k, v in (("a", d["a"]), ("c", d["c"])) if v)
-            size = f"size ≈ {d['size_nm']:.1f} nm" if d["size_nm"] else "size: not resolved (instrument-limited)"
+            size = f"size ≈ {d['size_nm']:.1f} nm" if d["size_nm"] else "size: not refined / not resolved"
+            if d.get("strain_pct") is not None:
+                size += f"   strain {d['strain_pct']:.3f} % ({d.get('strain_z') or 0:.1f} esd)"
             flag = "   UNRELIABLE: " + "; ".join(d["flags"]) if d["flags"] else ""
             print(f"  {n:16s} {cell}   {size}   (start a {d['a_start']}){flag}")
-        for d in out.diagnostics:
-            if d.startswith("warning") or d.startswith("error"):
-                print("  ", d[:200])
+        print("background:", out.background_note, "| model choice:", out.choice)
+        for cnd in out.candidates:
+            print(f"   size {'on ' if cnd['size'] else 'off'} strain {'on ' if cnd['strain'] else 'off'}: "
+                  f"Rwp {cnd['rwp'] or float('nan'):.4f}  ΔBIC {cnd['dbic'] if cnd['dbic'] is not None else float('nan'):.1f}"
+                  + ("   ← chosen" if cnd["chosen"] else ""))
+        if out.unmatched:
+            print("unexplained peaks (q, h/σ, % of strongest):",
+                  ", ".join(f"{u['q']:.3f}/{u['h']:.0f}/{100 * u['rel']:.1f}" for u in
+                            sorted(out.unmatched, key=lambda u: -u["rel"])))
+        print("checks:")
+        for lev, txt in out.checks:
+            print(f"  [{lev}] {txt}")
         if a.plot:
             _plot(out, f"{sc.key} frame {a.frame}: Le Bail {a.phases}", a.plot)
             print("plot:", a.plot)

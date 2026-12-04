@@ -343,11 +343,34 @@ also checks that the Gaussian FWHM² stays positive over the calibrated range.
 The choice and the reason are always reported with a fit. Changes within an experiment are handled
 by adding a new calibration: it takes over for every later pattern with the same configuration.
 
-**R5 — Le Bail fit** (`lebail SCAN --frame N --phases Pt,Ir [--q qmin,qmax] [--median n]`):
-the instrument profile and zero shift are held. Stages: scale + background → + cells →
-+ Lorentzian size broadening per phase. Reported per phase: a, c (± esd), Scherrer size
-(K = 0.9; "not resolved" when instrument-limited), and Rwp. A sample not at the calibrant position
-shows up as a lattice-parameter offset (the zero shift is not refined).
+**R5 — Le Bail fit** (`lebail SCAN --frame N --phases Pt,Ir [--q qmin,qmax] [--median n]
+[--cell fit|fix] [--size auto|fit|fix] [--strain auto|fit|fix] [--zero fix|fit] [--bg auto|N]`).
+This is a **Le Bail** fit, not Rietveld: each reflection's intensity is free, so it gives positions
+(cells) and widths (size, strain) but no phase fractions. The instrument profile is held (calibration,
+R3). Stages: scale + background → + cells → + broadening (size, strain, zero as chosen). Options
+(defaults in brackets): cell [fit] / fix; size and microstrain [auto] / fit / fix (Lorentzian
+1/cosθ and tanθ terms on top of the instrument); zero [fix] / fit; background [auto] = number of
+Chebyshev terms chosen by rietx (BIC and Durbin–Watson between the peaks) or N terms set by hand,
+seeded at the 20th percentile of the data [on].
+*Auto* terms: every size × strain combination is fitted and compared by BIC on effective points
+(N_eff = N/f², f = esd inflation from serial correlation; misfit term N_eff·ln(χ²/N), which does not
+trust the absolute σ). The lowest BIC wins; an auto term that is < 3 esd in some phase is dropped if
+the model without it is not clearly worse (ΔBIC < 10), otherwise kept and flagged.
+Reported per phase: a, c (± esd), size (nm) and strain (%) with esd and significance (σ), and the
+phase's support (σ); plus Rwp, Rexp, GoF, Durbin–Watson, esd inflation, background terms, zero.
+A sample not at the calibrant position shows up as a lattice-parameter offset unless zero is fitted.
+
+**R5a — Quality checks** (`checks`, from the IrOx analysis contract and journal). A fit is judged by
+looking at it first; statistics are reported, never used alone. Levels ✔ ok / ⚠ warn / ✖ bad / ℹ info:
+✖ Rwp > 0.35 (model does not describe the pattern); ✖ observed peaks ≥ 2 % of the strongest net peak
+that no reflection explains (missing phase; peaks on a modelled flank excluded, smaller ones listed as
+info); ⚠ calculated peaks ≥ 2 % not in the data (phase absent or cell wrong); ⚠ systematic residual
+between the peaks (> 20 % of χ² there and Durbin–Watson < 1: background too stiff or a broad
+component missing), else ⚠ Durbin–Watson < 1 overall (esds inflated for it); ⚠ background below
+−3σ (it trades with the phase intensities); ✖/⚠ per-phase flags (cell at the ±2 % bound, size at the
+2 nm floor, phase support < 3σ); ⚠ size or strain refined but < 3 esd ("not determined; fix it");
+⚠ phase–background correlation; rietx's own warnings (cell runaway, unusually small size, floor hit)
+and errors; ℹ how the model was chosen. The verdict is the worst level.
 
 **R6 — Guard rails for unattended fits.** Cells are bounded to ±2 % of the starting values
 (`phases.json`) and size to ≥ 2 nm. A phase ending on a bound is reported **UNRELIABLE** with the
@@ -391,7 +414,24 @@ the size option. The result lists Rwp, per phase a, c (± esd) and size, UNRELIA
 and rietx warnings. The calculated pattern (red) and the fitted background (green, dashed) are drawn
 over the pattern while that frame, with the same averaging window, is shown without background
 subtraction, divided by the same normalization as the pattern (median, peak height or area). The
-result names the frames averaged.
+result names the frames averaged. Which pattern is fitted: the frame shown, averaged over the
+frame-bar window, cut to the q range, median-filtered; nothing else is selected automatically.
+
+**R12 — Fit options (GUI).** *Fit options* in the Le Bail section: Cell (fit/fix), Size and Microstrain
+(auto/fit/fix), Zero shift (fix/fit), Background (auto / set + number of terms, *seed*); passed to the
+job as `options`, remembered (`ref_options`; a 0.13 "size off" setting becomes Size = fix). The result
+line counts problems and warnings and is coloured by the verdict; the result text adds the strain
+column, the checks with ✔ ⚠ ✖, the model choice and the background used.
+
+**R13 — Fit view (GUI).** *Fit view…* (and, with *open after a fit*, after every fit) opens a window
+with: observed points, calculated (red), background (green), each phase's own curve filled from the
+background in its phase colour, a row of reflection ticks per phase with hkl labels on reflections
+reaching ≥ 4 % of the strongest peak (≤ 12 per phase), ▼ observed peaks no reflection explains,
+○ calculated peaks not in the data, shaded regions carrying ≥ 5 % of χ², the difference curve with
+±3σ, a box with Rwp, GoF, DW and per phase a, c, size D and strain ε. Beside it: the verdict, the
+checks, per-phase values with esd and σ, the models compared (Rwp, ΔBIC), model choice, background,
+options, statistics, rietx's suggestions and its text reading. Toggles: phases filled, hkl labels,
+misfit marks, √ intensity; remembered with the window geometry.
 
 Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xraylib); "Fit scan"
 (sequential, warm-started, with per-phase traces vs frame next to the heatmap).

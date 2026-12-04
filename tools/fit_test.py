@@ -21,8 +21,9 @@ warnings = []
 
 
 def handler(mode, ctx, msg):
-    if "thread" in msg.lower() or "timer" in msg.lower():
+    if ("thread" in msg.lower() or "timer" in msg.lower()) and "precise timer" not in msg:  # Windows timer-resolution notice
         warnings.append(msg)
+        print("     Qt:", msg[:160])
 
 
 def wait(cond, timeout, app):

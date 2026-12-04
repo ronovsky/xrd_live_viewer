@@ -19,11 +19,26 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from . import interlog, refine, scanio
+from .fitview import FitView
 from .widgets import Section, SectionStack
 
 AUTO = "__auto__"
 JOB_TIMEOUT_S = 300
 FWHM_AT_Q = (2.0, 5.0, 10.0)
+# fit options: (key, label, choices, tooltip)
+OPTION_ROWS = (
+    ("cell", "Cell", ("fit", "fix"), "fit: lattice parameters refined (within ±2 % of the reference); "
+                                     "fix: kept at the reference values"),
+    ("size", "Size", ("auto", "fit", "fix"),
+     "Crystallite size (Lorentzian 1/cosθ broadening on top of the instrument).\n"
+     "auto: fitted with and without, kept only if > 3 esd or clearly needed by the BIC (ΔBIC > 10);\n"
+     "fit: always refined; fix: not refined (peaks as narrow as the instrument)"),
+    ("strain", "Microstrain", ("auto", "fit", "fix"),
+     "Microstrain (Lorentzian tanθ broadening).\nauto: fitted with and without, kept only if > 3 esd or "
+     "clearly needed by the BIC;\nfit: always refined; fix: not refined"),
+    ("zero", "Zero shift", ("fix", "fit"), "fix: the zero of the calibration is used (recommended: it correlates "
+                                           "with the cells); fit: refined as well"),
+)
 OK_STYLE = "color:#11772d; font-weight:600"
 BAD_STYLE = "color:#c00; font-weight:600"
 
@@ -113,8 +128,42 @@ class RefinePanel(QtWidgets.QWidget):
         self.btn_view.setToolTip("Fit range = the q window shown in the pattern")
         self.spin_med = QtWidgets.QSpinBox(minimum=0, maximum=51, value=0)
         self.spin_med.setToolTip("Median filter width (points) against single-grain spots; 0 = off")
-        self.chk_size = QtWidgets.QCheckBox("refine crystallite size")
-        self.chk_size.setChecked(True)
+        self.opt_box = QtWidgets.QGroupBox("Fit options")
+        ol = QtWidgets.QGridLayout(self.opt_box)
+        ol.setContentsMargins(6, 4, 6, 4)
+        self.opt = {}
+        for i, (k, lab, choices, tip) in enumerate(OPTION_ROWS):
+            cb = QtWidgets.QComboBox()
+            cb.addItems(list(choices))
+            cb.setToolTip(tip)
+            lb = QtWidgets.QLabel(lab)
+            lb.setToolTip(tip)
+            ol.addWidget(lb, i // 2, 2 * (i % 2))
+            ol.addWidget(cb, i // 2, 2 * (i % 2) + 1)
+            self.opt[k] = cb
+        r = (len(OPTION_ROWS) + 1) // 2
+        self.cmb_bg = QtWidgets.QComboBox()
+        self.cmb_bg.addItems(["auto", "set"])
+        self.cmb_bg.setToolTip("Chebyshev background.\nauto: number of terms chosen by rietx (BIC and the "
+                               "Durbin–Watson of the residual between the peaks);\nset: the number given here")
+        self.spin_bg = QtWidgets.QSpinBox(minimum=1, maximum=30, value=8, suffix=" terms")
+        self.spin_bg.setToolTip("Number of Chebyshev background terms when set by hand. Too many: the background "
+                                "takes the peak tails (sizes too large, background below zero); too few: "
+                                "systematic misfit between the peaks.")
+        self.chk_seed = QtWidgets.QCheckBox("seed")
+        self.chk_seed.setChecked(True)
+        self.chk_seed.setToolTip("Start the background at the 20th percentile of the data (else at zero)")
+        ol.addWidget(QtWidgets.QLabel("Background"), r, 0)
+        ol.addWidget(self.cmb_bg, r, 1)
+        ol.addWidget(self.spin_bg, r, 2)
+        ol.addWidget(self.chk_seed, r, 3)
+        self.cmb_bg.currentIndexChanged.connect(lambda *_: self._bg_enable())
+        self.btn_view_fit = QtWidgets.QPushButton("Fit view…")
+        self.btn_view_fit.setToolTip("Open the fit window: observed, calculated, background and each phase "
+                                     "separately, reflection ticks with hkl, difference, and the quality checks")
+        self.btn_view_fit.setEnabled(False)
+        self.chk_autoview = QtWidgets.QCheckBox("open after a fit")
+        self.chk_autoview.setChecked(True)
         self.btn_fit = QtWidgets.QPushButton("Fit frame")
         self.btn_fit.setStyleSheet("font-weight:600")
         self.chk_overlay = QtWidgets.QCheckBox("show fit in pattern")
@@ -133,12 +182,14 @@ class RefinePanel(QtWidgets.QWidget):
         gl.addWidget(self.btn_view, 2, 3)
         gl.addWidget(QtWidgets.QLabel("median"), 3, 0)
         gl.addWidget(self.spin_med, 3, 1)
-        gl.addWidget(self.chk_size, 3, 2, 1, 2)
-        gl.addWidget(self.btn_fit, 4, 0, 1, 2)
-        gl.addWidget(self.chk_overlay, 4, 2, 1, 2)
-        gl.addWidget(self.lbl_job, 5, 0, 1, 4)
-        gl.addWidget(self.txt_fit, 6, 0, 1, 4)
-        gl.setRowStretch(6, 1)
+        gl.addWidget(self.opt_box, 4, 0, 1, 4)
+        gl.addWidget(self.btn_fit, 5, 0, 1, 2)
+        gl.addWidget(self.chk_overlay, 5, 2, 1, 2)
+        gl.addWidget(self.btn_view_fit, 6, 0, 1, 2)
+        gl.addWidget(self.chk_autoview, 6, 2, 1, 2)
+        gl.addWidget(self.lbl_job, 7, 0, 1, 4)
+        gl.addWidget(self.txt_fit, 8, 0, 1, 4)
+        gl.setRowStretch(8, 1)
         self.stack.add(Section("Le Bail fit of the current frame", g, grow=True, name="lebail"), 1)
         pl.addWidget(self.stack, 1)
 
@@ -156,6 +207,8 @@ class RefinePanel(QtWidgets.QWidget):
         self.btn_view.clicked.connect(self._range_from_view)
         self.btn_fit.clicked.connect(self.fit_frame)
         self.chk_overlay.toggled.connect(lambda *_: self.show_overlay())
+        self.fitview = FitView(self.win)
+        self.btn_view_fit.clicked.connect(self.open_fit_view)
 
         if self.engine is None:
             msg = ("rietx not found: run install_refine.bat (needs Python ≥ 3.11). "
@@ -183,7 +236,14 @@ class RefinePanel(QtWidgets.QWidget):
         self.spin_q0.setValue(float(s.value("ref_q0", 1.0)))
         self.spin_q1.setValue(float(s.value("ref_q1", 10.0)))
         self.spin_med.setValue(int(s.value("ref_median", 0)))
-        self.chk_size.setChecked(s.value("ref_size", True, bool))
+        try:
+            opts = json.loads(s.value("ref_options", "{}", str))
+        except Exception:
+            opts = {}
+        if not opts and not s.value("ref_size", True, bool):  # settings of ≤ 0.13: size off
+            opts = dict(size="fix")
+        self.set_options(opts)
+        self.chk_autoview.setChecked(s.value("ref_autoview", True, bool))
         self.chk_overlay.setChecked(s.value("ref_overlay", True, bool))
         self.stack.restore()
         self.reload_profiles()
@@ -198,7 +258,9 @@ class RefinePanel(QtWidgets.QWidget):
         s.setValue("ref_q0", self.spin_q0.value())
         s.setValue("ref_q1", self.spin_q1.value())
         s.setValue("ref_median", self.spin_med.value())
-        s.setValue("ref_size", self.chk_size.isChecked())
+        s.setValue("ref_options", json.dumps(self.options()))
+        s.setValue("ref_autoview", self.chk_autoview.isChecked())
+        self.fitview.save_settings()
         s.setValue("ref_overlay", self.chk_overlay.isChecked())
         self.stack.save()
 
@@ -206,6 +268,34 @@ class RefinePanel(QtWidgets.QWidget):
         if self.proc is not None:
             self.proc.kill()
             self.proc.waitForFinished(2000)
+
+    # ------------------------------------------------------------------ options
+    def options(self) -> dict:
+        """Fit options for the job (refine.FIT_DEFAULTS keys)."""
+        o = {k: cb.currentText() for k, cb in self.opt.items()}
+        o["bg"] = self.cmb_bg.currentText() if self.cmb_bg.currentText() == "auto" else "n"
+        o["bg_terms"] = self.spin_bg.value()
+        o["seed_bg"] = self.chk_seed.isChecked()
+        return o
+
+    def set_options(self, opts: dict):
+        o = dict(refine.FIT_DEFAULTS, **(opts or {}))
+        for k, cb in self.opt.items():
+            i = cb.findText(str(o.get(k)))
+            cb.setCurrentIndex(max(i, 0))
+        self.cmb_bg.setCurrentText("auto" if o.get("bg", "auto") == "auto" else "set")
+        self.spin_bg.setValue(int(o.get("bg_terms", 8)))
+        self.chk_seed.setChecked(bool(o.get("seed_bg", True)))
+        self._bg_enable()
+
+    def _bg_enable(self):
+        self.spin_bg.setEnabled(self.cmb_bg.currentText() != "auto")
+
+    def open_fit_view(self):
+        if self.fit is None:
+            return
+        self.fitview.set_result(self.fit)
+        self.fitview.open()
 
     # ------------------------------------------------------------------ phases
     def set_phases(self, phases):
@@ -439,10 +529,12 @@ class RefinePanel(QtWidgets.QWidget):
                    phases=names, phases_path=self.win.phases_path,
                    profile_path=self.active.path if manual else None,
                    profile_dirs=[self.ed_dir.text().strip() or refine.DEFAULT_PROFILE_DIR],
-                   q_range=[q0, q1], median=self.spin_med.value(), refine_size=self.chk_size.isChecked())
+                   q_range=[q0, q1], median=self.spin_med.value(), options=self.options())
         self._job_ctx = dict(key=sc.key, frame=f, lo=lo, hi=hi, frame_idx=int(sc.frame_idx[f]), phase_names=names,
                              q_range=(q0, q1),
                              median=self.spin_med.value())
+        interlog.action("le bail start", sc.key, f"frame {f}", f"frames {lo}-{hi}", ",".join(names),
+                        f"q {q0:g}-{q1:g}", json.dumps(self.options()))
         avg = f" (average of frames {lo}–{hi})" if hi > lo else ""
         self._start_job(job, f"Fitting {sc.key} frame {f}{avg} with {', '.join(names)} …")
 
@@ -534,15 +626,24 @@ class RefinePanel(QtWidgets.QWidget):
         else:
             res.update(self._job_ctx)
             self.fit = res
-            self.lbl_job.setText(f"Fitted frame {res['frame']}: Rwp {res['rwp']:.4f} ({dt:.1f} s)")
+            nb = sum(1 for c in res.get("checks") or [] if c[0] == "bad")
+            nw = sum(1 for c in res.get("checks") or [] if c[0] == "warn")
+            self.lbl_job.setText(f"Fitted frame {res['frame']}: Rwp {res['rwp']:.4f} ({dt:.1f} s)"
+                                 + (f" — {nb} problem(s)" if nb else "") + (f", {nw} warning(s)" if nw else "")
+                                 + ("" if nb or nw else " — no problem found"))
             interlog.action("le bail fit", res.get("key", ""), f"frame {res.get('frame')}", res.get("status", ""),
                             f"Rwp {res['rwp']:.4f}", f"profile {res.get('profile_name', '')}",
                             "; ".join(f"{n}: " + ", ".join(f"{k}={v}" for k, v in d.items()
                                                            if isinstance(v, (int, float, str)))
                                       for n, d in (res.get("phases") or {}).items()))
-            self.lbl_job.setStyleSheet("color:#333")
+            self.lbl_job.setStyleSheet(BAD_STYLE if nb else ("color:#b36b00; font-weight:600" if nw else OK_STYLE))
             self._show_fit_text()
             self.show_overlay()
+            self.btn_view_fit.setEnabled(True)
+            if self.chk_autoview.isChecked() or self.fitview.isVisible():
+                self.fitview.set_result(res)
+                if self.chk_autoview.isChecked():
+                    self.fitview.open()
 
     def _show_fit_text(self):
         r = self.fit
@@ -556,22 +657,27 @@ class RefinePanel(QtWidgets.QWidget):
                 + (f" <span style='color:#c00'>⚠ {e('; '.join(r['mismatch']))}</span>" if r.get("mismatch") else "")]
         rows.append("<table cellspacing=0 cellpadding=2>"
                     "<tr><th align=left>phase</th><th align=left>a (Å)</th><th align=left>c (Å)</th>"
-                    "<th align=left>size</th></tr>")
+                    "<th align=left>size</th><th align=left>strain</th></tr>")
         for n, d in r["phases"].items():
             def cell(v):
                 if not v or v[0] is None:
                     return ""
                 return f"{v[0]:.5f}±{(v[1] or 0):.5f}"
             c = cell(d.get("c")) if d.get("c") and d.get("a") and abs(d["c"][0] - d["a"][0]) > 1e-9 else ""
-            size = f"{d['size_nm']:.1f} nm" if d.get("size_nm") else "not resolved"
+            size = f"{d['size_nm']:.1f} nm" if d.get("size_nm") else "—"
+            strain = f"{d['strain_pct']:.3f} %" if d.get("strain_pct") is not None else "—"
             col = "#c00" if not d.get("reliable", True) else "#000"
             rows.append(f"<tr style='color:{col}'><td>{e(n)}</td><td>{cell(d.get('a'))}</td><td>{c}</td>"
-                        f"<td>{size}</td></tr>")
+                        f"<td>{size}</td><td>{strain}</td></tr>")
             if d.get("flags"):
-                rows.append(f"<tr style='color:#c00'><td></td><td colspan=3>UNRELIABLE: {e('; '.join(d['flags']))}</td></tr>")
+                rows.append(f"<tr style='color:#c00'><td></td><td colspan=4>UNRELIABLE: {e('; '.join(d['flags']))}</td></tr>")
         rows.append("</table>")
-        diags = [f"<span style='color:#a60'>{e(dg[:200])}</span>" for dg in r.get("diagnostics") or []]
-        self.txt_fit.setHtml("<br>".join(rows[:3]) + "".join(rows[3:]) + "<br>".join(diags))
+        icons = {"ok": ("✔", "#11772d"), "warn": ("⚠", "#b36b00"), "bad": ("✖", "#c00")}
+        checks = [f"<span style='color:{icons[lv][1]}'>{icons[lv][0]} {e(t)}</span>"
+                  for lv, t in (r.get("checks") or []) if lv in icons]
+        if r.get("choice"):
+            checks.append(f"model: {e(r['choice'])}; background: {e(r.get('background_note') or '')}")
+        self.txt_fit.setHtml("<br>".join(rows[:3]) + "".join(rows[3:]) + "<br>".join(checks))
 
     # ------------------------------------------------------------------ overlay
     def show_overlay(self):

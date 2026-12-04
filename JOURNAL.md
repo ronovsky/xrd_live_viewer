@@ -4,6 +4,50 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-04 — v0.14.0: Le Bail fit options, quality checks, Fit view
+
+**Request.** Show the refined pattern with background and phases deconvolved (like the IrOx figure) to
+judge the fit; take the evaluation criteria from the IrOx contract/journal because the fits are "off";
+tick options to fit/fix size, microstrain, number of background terms, or choose them automatically.
+
+**Why the fits were off.** The background was 4 unseeded Chebyshev terms: on scan 0181 frame 50
+(q 2–9, Pt+Ir) Rwp 0.71; seeding alone 0.58; rietx's automatic background (16 terms there) and more
+phases (Pt, Ir, IrO₂, α-Ti) 0.41. The rest is phases missing from the model (unexplained peaks, the
+sharp peak at q ≈ 3.63) and a very narrow, few-point strongest peak.
+
+**Evaluation criteria taken from the IrOx contract/journal** (now `refine.assess`, CONTRACT R5a):
+look at the fit first, statistics never alone; a term stays free only if it converged, is off its
+bounds and > 3 esd, else it is held; residual serial correlation (Durbin–Watson) inflates esds and
+BIC must use effective points N/f²; "needed by ΔBIC but < 3 esd" is reported, not hidden; a
+background below zero trades with the phase; unexplained peaks = missing phase; size correlates with
+the background; overfitting is judged on held-out data (not done here); every pattern starts cold,
+no chaining.
+
+**Decisions.**
+* Size / strain *auto*: all combinations fitted; effective-BIC choice with the 3-esd rule. First BIC
+  (χ²/f²) trusted the pyFAI σ, which are far too small on CeO₂ (GoF 106): it always wanted every term.
+  Replaced by N_eff·ln(χ²/N) + k·ln N_eff. First version of the 3-esd rule dropped a term even when
+  the BIC rose by 4558; now dropped only if ΔBIC < 10, else kept and flagged.
+* Unexplained peaks: rietx reports h/σ; with tiny σ ripples counted (85 on CeO₂). Now: peaks on a
+  modelled flank excluded, and only those ≥ 2 % of the strongest net peak are ✖; smaller ones ℹ.
+  Calculated peaks absent from the data are reported too (⚠).
+* Systematic between-peak residual: rietx's off-peak χ²_red is also σ-scaled (411 on a good CeO₂
+  fit); now requires > 20 % of χ² between the peaks and DW < 1.
+* Phase curves from `model.evaluate_parts` (setting a scale to 0 does not remove a Le Bail phase).
+* CIF block names made ASCII (α-Ti and δ-TiH₂ failed to parse).
+
+**Results.** CeO₂ standard (q 1.5–12): Rwp 0.092; size and strain off chosen (ΔBIC 0–7, none needed);
+checks: ✔ Rwp, ℹ 37 small bumps, ⚠ DW 0.29 (esd ×2.8) — consistent with a good calibrant fit.
+Scan 0181 frame 50, Pt/Ir/IrO₂/α-Ti, q 2–9: ✖ Rwp 0.41, ⚠ 6 calculated peaks not seen, ⚠ background
+below zero, ⚠ Pt and Ir strain < 3 esd (kept: ΔBIC 106 without strain) — matches what the plot shows.
+
+**Tests.** test_core 22 passed; smoke, live, compare, fit, layout, log, yrange OK; refine_gui_test
+extended (phase curves, ticks, checks, 4 candidates, Fit view opened with all curves, fixed options →
+one model with 6 background terms, options remembered): OK. compare/fit/refine GUI tests now ignore
+Windows' "precise timer … downgrading" notice (not a threading problem).
+
+---
+
 ## 2026-12-04 — v0.13.0: side panel fits the dock, pattern stays in view, thick region edges, log switch
 
 **Reports from the beamline (photo of 0.12.1).** Only two scans visible in the scan list and the

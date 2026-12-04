@@ -24,7 +24,7 @@ warnings = []
 
 
 def handler(mode, ctx, msg):
-    if "thread" in msg.lower() or "timer" in msg.lower():
+    if ("thread" in msg.lower() or "timer" in msg.lower()) and "precise timer" not in msg:
         warnings.append(msg)
 
 
@@ -107,6 +107,34 @@ def main():
     x, y = rp.curve_calc.getData()
     check(x is not None and len(x) > 100, "fit overlay drawn")
     print("     ", rp.txt_fit.toPlainText().replace("\n", "\n      "))
+    # result carries the parts, ticks, checks; the Fit view opens and shows them
+    f_ = rp.fit or {}
+    check(set(f_.get("phase_curves") or {}) == {"Pt", "Ir"} and all(len(v) == len(f_["q"]) for v in f_["phase_curves"].values()),
+          "a curve per phase")
+    check(all((f_.get("ticks") or {}).get(n, {}).get("q") for n in ("Pt", "Ir")), "reflection ticks per phase")
+    check(f_.get("checks") and f_["checks"][0][0] == "info", f"{len(f_.get('checks') or [])} quality checks")
+    check(len(f_.get("candidates") or []) == 4, "auto size × strain: 4 models compared")
+    fv = rp.fitview
+    check(fv.isVisible() and fv.res is f_, "Fit view opened after the fit")
+    names = [it.name() for it in fv.p_main.listDataItems() if it.name()]
+    check({"Pt", "Ir", "background", "observed", "calculated"} <= set(names), f"Fit view curves: {names}")
+    check(fv.p_diff.listDataItems() and "Models compared" in fv.txt.toPlainText()
+          and "Phases" in fv.txt.toPlainText(), "difference curve, checks and model table shown")
+    print("      verdict:", fv.txt.toPlainText().splitlines()[0])
+    if shot:
+        fv.grab().save(os.path.splitext(shot)[0] + "_fitview.png")
+    # options set by hand: size and strain fixed, 6 background terms → one model, 6 terms
+    rp.set_options(dict(size="fix", strain="fix", bg="n", bg_terms=6))
+    check(rp.options()["bg"] == "n" and rp.spin_bg.isEnabled(), "options read back")
+    rp.fit_frame()
+    check(wait(lambda: rp.proc is None, 240, app), "fit with fixed options finished")
+    f_ = rp.fit or {}
+    check(len(f_.get("candidates") or []) == 1 and (f_.get("stats") or {}).get("bg_terms") == 6
+          and all(d.get("size_nm") is None and d.get("strain_pct") is None for d in f_.get("phases", {}).values()),
+          f"options used: {f_.get('background_note')}, {f_.get('choice')}")
+    rp.save_settings()
+    check(json.loads(settings.value("ref_options"))["bg_terms"] == 6, "options remembered")
+    rp.set_options({})
     w.set_frame(frame + 1 if frame + 1 < w.scan.n_frames else frame - 1)
     x, _ = rp.curve_calc.getData()
     check(x is None or len(x) == 0, "overlay hidden on another frame")
@@ -132,7 +160,7 @@ def main():
         app.processEvents()
         w.grab().save(shot)
         print("screenshot:", shot)
-    check(not warnings, f"Qt threading warnings: {len(warnings)}")
+    check(not warnings, f"Qt threading warnings: {len(warnings)} {warnings[:3]}")
     w.close()
     shutil.rmtree(tmp, ignore_errors=True)
     print("REFINE GUI TEST", "FAILED: " + "; ".join(fails) if fails else "OK")
