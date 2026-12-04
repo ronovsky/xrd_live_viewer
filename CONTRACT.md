@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.5.1** (2026-12-03)
+Version covered: **0.6.0** (2026-12-03)
 
 ---
 
@@ -112,6 +112,26 @@ masks, the frame bar turns red, shows the current frame's mask, and lists all ma
 **B14 — Threading.** All widget updates run in the GUI thread. Backend signals reach the window only
 through queued connections to bound slots. The worker's poll timer is stopped inside the worker thread
 before the app exits. The smoke and live tests fail if Qt reports any cross-thread warning.
+
+**B15 — Frame comparison.** *Compare frames (any scans)* in the control panel collects frames from
+any number of scans:
+* **Adding frames.** *Pin current frame* (key P) adds the frame shown now. The frames field adds several
+  frames of the open scan, using slider positions: `0, 40, 80-120:20, -1` (-1 = last). Duplicates are
+  ignored, and at most 64 frames can be pinned.
+* **Storage.** A pinned frame keeps a copy of its q grid and gap-filled raw intensities. It stays when
+  another scan is opened and needs no file access.
+* **Drawing.** Each pinned frame is drawn in the pattern in its own colour (legend with scan and frame).
+  It is processed like the current frame: intensity mode (B8; SNIP computed per pinned frame with the
+  current window), log. Scans with different q grids or wavelengths are compared in q.
+* **Visibility and offset.** A pinned frame can be hidden by unticking it. The current frame can be
+  hidden. *offset* > 0 stacks the pinned curves as a waterfall, each shifted by offset × the y range of
+  the current frame in the visible q window.
+* **Auto-Y.** B7 includes every shown curve, so none leaves the plot.
+* **Heatmap and navigation.** Pinned frames of the open scan are marked in the heatmap with dashed lines
+  in their colour. Double-clicking an entry opens that scan at that frame.
+* **Export.** *Export…* writes the shown pinned curves (current mode, without log and offset) as
+  tab-separated q/I column pairs with a header listing the frames.
+* **Not saved.** Pinned frames are not kept between sessions.
 
 **B12 — Persistence.** Folder, options, enabled phases, q range and window layout are
 stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
@@ -226,5 +246,6 @@ Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xrayl
 | Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM) | `python tests/test_core.py` or `python -m pytest -q` |
 | Calibration and Le Bail (R3, R5, R6), with rietx | `.venv-refine\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
+| Frame comparison B15 (two scans, modes, waterfall, export, go-to) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |

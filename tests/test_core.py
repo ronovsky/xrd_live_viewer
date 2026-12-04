@@ -41,6 +41,18 @@ def test_rutile_strongest():
     assert max(r.values(), key=lambda x: x.rel).hkl == "110"
 
 
+def test_parse_frames():
+    from xrdlive.compare import parse_frames
+    assert parse_frames("0, 40, 80-120:20, -1", 151) == [0, 40, 80, 100, 120, 150]
+    assert parse_frames("5 5;7  200", 10) == [5, 7]          # duplicates dropped, out of range clipped
+    assert parse_frames("3-6", 10) == [3, 4, 5, 6]
+    try:
+        parse_frames("a-b", 10)
+        assert False
+    except ValueError:
+        pass
+
+
 def test_ceo2():
     r = _refl("CeO2")
     top = sorted(r.values(), key=lambda x: -x.rel)

@@ -16,6 +16,7 @@ from . import __version__
 from . import phases as ph
 from . import processing as proc
 from . import scanio
+from .compare import ComparePanel
 from .refine_panel import RefinePanel
 
 pg.setConfigOptions(imageAxisOrder="row-major", antialias=False, background="w", foreground="k")
@@ -159,6 +160,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._levels_key = None
         self._updating_line = False
         self._first_sources = True
+        self._pending_frame = None  # (scan key, frame) to show once that scan is loaded
 
         self._build_ui()
         self._restore_settings(folder, poll_s, depth)
@@ -321,6 +323,9 @@ class MainWindow(QtWidgets.QMainWindow):
         gl.addWidget(self.spin_ref, 5, 1)
         pl.addWidget(g)
 
+        self.compare = ComparePanel(self)
+        pl.addWidget(self.compare)
+
         g = QtWidgets.QGroupBox("Reference phases")
         self.phase_layout = QtWidgets.QGridLayout(g)
         self.phase_box = g
@@ -412,7 +417,8 @@ class MainWindow(QtWidgets.QMainWindow):
                         (Qt.Key_PageDown, lambda: self.step(10)), (Qt.Key_PageUp, lambda: self.step(-10)),
                         (Qt.Key_Home, lambda: self.set_frame(0)),
                         (Qt.Key_End, lambda: self.set_frame(10 ** 9)),
-                        (Qt.Key_Space, lambda: self.btn_play.toggle())):
+                        (Qt.Key_Space, lambda: self.btn_play.toggle()),
+                        (Qt.Key_P, lambda: self.compare.pin_current())):
             sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
             sc.activated.connect(fn)
 
@@ -594,7 +600,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if not same:
             self.frame = min(self.frame, nf - 1)
             self.vb3.setYRange(-0.5, nf - 0.5, padding=0)
-        if self.chk_follow.isChecked():
+        pend = self._pending_frame
+        if pend is not None and pend[0] == scan.key:
+            self._pending_frame = None
+            self.set_frame(min(pend[1], nf - 1), force=True)
+        elif self.chk_follow.isChecked():
             self.set_frame(nf - 1)
         else:
             self.set_frame(min(self.frame, nf - 1), force=True)
@@ -761,7 +771,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.lbl_mask.setStyleSheet("color:#c00; font-weight:600")
             self.lbl_mask.setToolTip("Masks used in this scan:" + chr(10) + chr(10).join(masks))
 
+    def _auto_y_full(self):
+        self._auto_y()
+
     def _auto_y(self):
+        self.compare.refresh()  # pinned comparison curves follow mode, log and offset
         if self.P is None or not self.chk_autoy.isChecked():
             return
         q = self.scan.q
@@ -769,11 +783,14 @@ class MainWindow(QtWidgets.QMainWindow):
         m = (q >= x0) & (q <= x1)
         if m.sum() < 2:
             return
-        ys = [self._y(self.P[self.frame][m])]
+        ys = [self._y(self.P[self.frame][m])] if self.curve.isVisible() else []
+        ys += self.compare.y_in_window(x0, x1)
         if self.chk_ref.isChecked():
             ys.append(self._y(self.P[min(self.spin_ref.value(), self.scan.n_frames - 1)][m]))
         if self.BG is not None and self.chk_showbg.isChecked():
             ys.append(self._y(self.BG[self.frame][m]))
+        if not ys:
+            return
         y = np.concatenate(ys)
         y = y[np.isfinite(y)]
         if y.size == 0:

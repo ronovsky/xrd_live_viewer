@@ -4,6 +4,37 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-04 — v0.6.0: compare frames from several scans
+
+**Request.** Add multiple specific frames from multiple specific scans to compare the diffractograms.
+
+**Design.**
+* **Pinning from the open scan.** The user opens a scan, goes to the frame and pins it (button or P). A
+  frames field adds a list or series of the open scan (`0, 40, 80-120:20`). Pinning copies q and the
+  gap-filled raw intensity of that frame (≈ 40 kB each), so pinned frames survive scan changes and the
+  backend's 8-scan cache. The GUI never reads files for them, keeping the rule that file I/O stays in
+  the worker.
+* **Shared processing.** Pinned curves follow the display: intensity mode, SNIP window (background cached
+  per pinned frame and window) and log. Comparing normalized or background-subtracted frames of
+  different scans is then one click.
+* **Waterfall.** The step is a fraction of the current frame's range in the visible q window, so it
+  scales with the zoom and mode. Auto-Y includes all shown curves.
+* **Kept out:** persistence of pins across sessions (it would need re-reading files at start-up), and
+  picking frames of scans that are not open (one click to open them).
+
+**Tests.**
+* New `tools/compare_test.py` on the MA7305 folder (13 scans), all checks pass:
+  * pin 4 frames of one scan by range, open another and pin its current frame (duplicate ignored);
+  * curves drawn and heatmap mark shown;
+  * auto-Y holds all curves in all 4 modes;
+  * waterfall offset, untick and hide current;
+  * export (unticked left out);
+  * double-click opens the other scan at the pinned frame;
+  * clear;
+  * no Qt threading warnings.
+* New unit test `test_parse_frames`; 18 pass in both venvs.
+* Smoke, live and refinement GUI tests pass.
+
 ## 2026-12-03 — v0.5.1: CeO₂ reference phase
 
 * Added at the request of the user: fluorite Fm-3m, a = 5.411651 Å (NIST SRM 674b, the calibrant value

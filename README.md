@@ -52,6 +52,7 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Lattice parameters | edit `xrdlive/phases.json`, then press *Reload* |
 | Live measurement | tick *Follow last frame*; *Auto-open newest scan* switches to new scans |
 | Integration mask | shown next to the scan name and in the *Mask* column; turns red if a scan mixes masks |
+| Compare diffractograms | *Compare frames*: *Pin current frame* (or P) in any scan, or type frames of the open scan (`0, 40, 80-120:20`) and *Add*. Open other scans and pin more. *offset* makes a waterfall, double-click jumps to a frame, *Export…* saves the curves |
 | Colour scale | drag the levels in the histogram to the right of the heatmap |
 
 ## Phase fitting with rietx (optional)
