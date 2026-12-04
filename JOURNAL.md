@@ -4,6 +4,25 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.17.0: heatmap of fitted parameters (frame × scan)
+
+**Request.** A plotting option showing the selected fitted parameters as a heatmap with the frame on y
+and the scan number on x.
+
+**Decisions.** One heatmap per ticked parameter (same checkboxes as the trend plots) for the chosen
+phase and amount measure, in place of the trend plots (toggle). Columns at the scan number (gaps in
+the numbering stay blank), frame 0 at the top as in the main heatmap, viridis with 1–99 % levels (one
+bad frame must not flatten the map) and an adjustable colour bar. Scans fitted every n-th frame:
+each fitted frame fills up to halfway to its neighbours, otherwise a 0-180:5 series would be four
+empty rows out of five; the cell keeps its fitted frame for hover and click. "Hide fits with problems"
+blanks those cells.
+
+**Tests.** scanfit_test: heatmaps for the ticked parameters (no map for size, held in that series:
+"no values" shown), matrix 101 frames × 1 scan, frame 50 = Pt a, row 45 → fitted frame 40, row 46 → 50,
+row 30 empty, mouse at row 52 → frame 50, toggling back to the plots. All other tests OK.
+
+---
+
 ## 2026-12-05 — v0.16.1: trend points at frame N / averaged windows; refit all scans
 
 **Request.** More choices for the point standing for a scan in the trends (a specific frame, that frame

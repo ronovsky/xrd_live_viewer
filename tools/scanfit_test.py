@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 
 from xrdlive import refine  # noqa: E402
+from xrdlive.compare import scan_no  # noqa: E402
 from xrdlive.gui import MainWindow  # noqa: E402
 
 warnings = []
@@ -150,6 +151,28 @@ def main():
           "refit made a second series with Pt size fixed")
     tw.refresh()
     check(tw.cmb_setup.count() == 2 and tw.sid() == other[0], "the new series is shown first")
+    # heatmap: frame (y) × scan number (x) per ticked parameter
+    tw.chk_par["a"].setChecked(True)
+    tw.chk_heat.setChecked(True)
+    app.processEvents()
+    shown = [k for k, c in tw.chk_par.items() if c.isChecked()]
+    # (no size map: Pt size is fixed in this series, so there are no values)
+    check(tw.plot_stack.currentIndex() == 1 and set(tw.heat_imgs) == set(shown) - {"size_nm"},
+          f"heatmaps drawn: {sorted(tw.heat_imgs)}")
+    img, arr, x0, srcf = tw.heat_imgs["a"]
+    no = int(scan_no(key))
+    rec2 = rp.fitter.store[other[0]][key]
+    check(arr.shape[0] >= 61 and np.isnan(arr[30, no - x0]) and srcf[44, no - x0] == 40 and srcf[46, no - x0] == 50 and abs(arr[50, no - x0] - rec2[50]["phases"]["Pt"]["a"][0]) < 1e-12,
+          f"matrix {arr.shape}: frame 50 = Pt a, rows to halfway between fitted frames (45 → 40, 46 → 50), frame 30 empty")
+    for _ in range(5):
+        app.processEvents()
+    pos = tw.heat_plots["a"].vb.mapViewToScene(QtCore.QPointF(no, 52))
+    hit = tw._heat_at(pos)
+    check(hit is not None and hit[1] == no and hit[2] == 50, f"cell under the mouse (row 52 → fitted frame 50): {hit}")
+    if shot:
+        tw.grab().save(os.path.splitext(shot)[0] + "_heat.png")
+    tw.chk_heat.setChecked(False)
+    check(tw.plot_stack.currentIndex() == 0, "back to the trend plots")
     if shot:
         tw.cmb_mode.setCurrentIndex(3)
         app.processEvents()

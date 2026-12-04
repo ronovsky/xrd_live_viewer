@@ -488,6 +488,12 @@ every frame of the setup (TSV with esd); *Forget* removes a setup from the windo
 *Refit all these scans with the current settings* queues every scan of the shown series again with the
 phases, per-phase options, q range and frames now set in the tab (R15); the new series is shown as soon
 as it has results. Same settings = same setup: only frames not fitted yet are done.
+*Heatmap: frame (y) × scan number (x)* replaces the trend plots by one heatmap per ticked parameter for
+the chosen phase (viridis, levels at the 1st–99th percentile, adjustable colour bar; frame 0 at the top
+as in the main heatmap; x linked). Every fitted frame of every scan of the series is a cell; when only
+some frames were fitted, each fills the rows up to halfway to its fitted neighbours; cells not fitted
+(or hidden as fits with problems) stay blank. The status line shows scan, frame and value under the
+mouse; a click shows that scan and its fitted frame.
 
 Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-started sequential fits
 (rietx `refine_sequential`) as an alternative to cold per-frame fits; trend panel next to the heatmap.

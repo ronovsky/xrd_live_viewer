@@ -345,6 +345,13 @@ class TrendWindow(QtWidgets.QWidget):
             c.toggled.connect(lambda *_: self.redraw())
             gl.addWidget(c, i // 2, i % 2)
             self.chk_par[k] = c
+        self.chk_heat = QtWidgets.QCheckBox("heatmap: frame (y) × scan number (x)")
+        self.chk_heat.setToolTip("One heatmap per ticked parameter, for the chosen phase and every fitted frame "
+                                 "of every scan (blank = not fitted, or hidden as a fit with problems). "
+                                 "Click a cell to show that scan and frame.")
+        self.chk_heat.setChecked(s.value("trend_heat", False, bool))
+        self.chk_heat.toggled.connect(lambda *_: self.redraw())
+        gl.addWidget(self.chk_heat, (len(PARAMS) + 1) // 2, 0, 1, 2)
         cl.addWidget(g)
 
         self.btn_export = QtWidgets.QPushButton("Export all frames of this setup…")
@@ -381,8 +388,18 @@ class TrendWindow(QtWidgets.QWidget):
         self.table.setSortingEnabled(True)
         self._cols_set = adjustable_columns(self.table, s, "trend_cols")
 
+        self.gw_heat = pg.GraphicsLayoutWidget()
+        self.gw_heat.setBackground("w")
+        self.heat_plots: Dict[str, pg.PlotItem] = {}
+        self.heat_imgs: Dict[str, tuple] = {}     # param -> (ImageItem, array, x0)
+        self._heat_keys: Dict[int, str] = {}      # scan number -> scan key
+        self.gw_heat.scene().sigMouseClicked.connect(self._heat_clicked)
+        self.gw_heat.scene().sigMouseMoved.connect(self._heat_moved)
+        self.plot_stack = QtWidgets.QStackedWidget()
+        self.plot_stack.addWidget(self.gw)
+        self.plot_stack.addWidget(self.gw_heat)
         right = QtWidgets.QSplitter(Qt.Vertical)
-        right.addWidget(self.gw)
+        right.addWidget(self.plot_stack)
         right.addWidget(self.table)
         right.setStretchFactor(0, 3)
         right.setStretchFactor(1, 1)
@@ -456,6 +473,7 @@ class TrendWindow(QtWidgets.QWidget):
         s.setValue("trend_split", self.split.saveState())
         s.setValue("trend_split_v", self.split_v.saveState())
         s.setValue("trend_mode", self.cmb_mode.currentIndex())
+        s.setValue("trend_heat", self.chk_heat.isChecked())
         s.setValue("trend_frame", self.spin_frame.value())
         s.setValue("trend_am", self.spin_am.value())
         s.setValue("trend_ap", self.spin_ap.value())
@@ -647,6 +665,10 @@ class TrendWindow(QtWidgets.QWidget):
         if not self.isVisible():
             self._dirty = True
             return
+        heat = self.chk_heat.isChecked()
+        self.plot_stack.setCurrentIndex(1 if heat else 0)
+        if heat:
+            self.draw_heatmaps()
         for p in self.plots.values():
             p.clear()
         self.legend.clear()
@@ -690,6 +712,122 @@ class TrendWindow(QtWidgets.QWidget):
         if not self.fitter.busy():
             self.lbl_status.setText(f"{len(pts)} point(s) from {n_fr} fitted frame(s). Hollow = a problem "
                                     "(✖ check or a flag on the phase).")
+
+    def heat_matrix(self, key_param: str):
+        """(values frames × scans, fitted frame of each cell, first scan number) for the chosen phase.
+
+        When only some frames were fitted (e.g. every 5th), each fitted frame fills the rows up to halfway
+        to its fitted neighbours, so a sampled scan reads as a continuous map; cells outside the fitted
+        frames stay empty (NaN, frame −1)."""
+        data = self.fitter.store.get(self.sid() or "", {})
+        ref = self.cmb_phase.currentText()
+        hide = self.chk_hide.isChecked()
+        self._heat_keys = {}
+        cells = []
+        for key, recs in data.items():
+            no = scan_no(key)
+            if not no.isdigit():
+                continue
+            self._heat_keys[int(no)] = key
+            for fr, r in recs.items():
+                if not r.get("ok") or (hide and self.bad(r, ref)):
+                    continue
+                v = self.value(r, ref, key_param)[0]
+                if np.isfinite(v):
+                    cells.append((int(no), int(fr), v))
+        if not cells:
+            return None, None, 0
+        nos = [c[0] for c in cells]
+        x0, x1 = min(nos), max(nos)
+        ny = max(max(c[1] for c in cells) + 1,
+                 max(int(r.get("n_frames") or 0) for recs in data.values() for r in recs.values()))
+        arr = np.full((ny, x1 - x0 + 1), np.nan)
+        src = np.full(arr.shape, -1, int)
+        cols: Dict[int, list] = {}
+        for no, fr, v in cells:
+            cols.setdefault(no - x0, []).append((fr, v))
+        for c, fv in cols.items():
+            fv.sort()
+            frs = [f for f, _ in fv]
+            for i, (f, v) in enumerate(fv):
+                lo = f if i == 0 else (frs[i - 1] + f) // 2 + 1
+                hi = f if i == len(fv) - 1 else (f + frs[i + 1]) // 2
+                if i == 0 and len(fv) > 1:
+                    lo = max(0, f - (frs[1] - f) // 2)
+                if i == len(fv) - 1 and len(fv) > 1:
+                    hi = min(ny - 1, f + (f - frs[-2]) // 2)
+                arr[lo:hi + 1, c] = v
+                src[lo:hi + 1, c] = f
+        return arr, src, x0
+
+    def draw_heatmaps(self):
+        self.gw_heat.clear()
+        self.heat_plots, self.heat_imgs = {}, {}
+        shown = [k for k, c in self.chk_par.items() if c.isChecked()]
+        ref = self.cmb_phase.currentText()
+        cmap = pg.colormap.get("viridis")
+        first = None
+        for i, k in enumerate(shown):
+            arr, src, x0 = self.heat_matrix(k)
+            p = self.gw_heat.addPlot(row=i, col=0)
+            lab = (self.cmb_amount.currentText() if k == "amount" else PARAMS[k])
+            p.setTitle(f"{ref if k != 'rwp' else ''} {lab}".strip(), size="9pt")
+            p.setLabel("left", "frame")
+            p.invertY(True)
+            p.getAxis("left").setWidth(50)
+            if first is None:
+                first = p
+            else:
+                p.setXLink(first)
+                p.setYLink(first)
+            if i == len(shown) - 1:
+                p.setLabel("bottom", "scan number")
+            self.heat_plots[k] = p
+            if arr is None:
+                t = pg.TextItem("no values (not refined for this phase, or nothing fitted)", color="#888",
+                                anchor=(0.5, 0.5))
+                p.addItem(t)
+                continue
+            fin = arr[np.isfinite(arr)]
+            lo, hi = (np.percentile(fin, 1), np.percentile(fin, 99)) if fin.size else (0.0, 1.0)
+            if not hi > lo:
+                lo, hi = lo - 0.5 * (abs(lo) or 1), hi + 0.5 * (abs(hi) or 1)
+            img = pg.ImageItem(arr)
+            img.setColorMap(cmap)
+            img.setLevels((lo, hi))
+            img.setRect(QtCore.QRectF(x0 - 0.5, -0.5, arr.shape[1], arr.shape[0]))
+            p.addItem(img)
+            p.setXRange(x0 - 0.5, x0 + arr.shape[1] - 0.5, padding=0.02)
+            p.setYRange(-0.5, arr.shape[0] - 0.5, padding=0)
+            bar = pg.ColorBarItem(values=(lo, hi), colorMap=cmap, interactive=True, width=12)
+            bar.setImageItem(img, insert_in=p)
+            self.heat_imgs[k] = (img, arr, x0, src)
+        if not shown:
+            self.gw_heat.addLabel("Tick at least one parameter under Plots.")
+
+    def _heat_at(self, pos):
+        for k, p in self.heat_plots.items():
+            if p.sceneBoundingRect().contains(pos) and k in self.heat_imgs:
+                pt = p.vb.mapSceneToView(pos)
+                img, arr, x0, src = self.heat_imgs[k]
+                no, row = int(round(pt.x())), int(round(pt.y()))
+                if 0 <= row < arr.shape[0] and 0 <= no - x0 < arr.shape[1]:
+                    f = int(src[row, no - x0])
+                    return k, no, (f if f >= 0 else row), arr[row, no - x0]
+        return None
+
+    def _heat_moved(self, pos):
+        hit = self._heat_at(pos)
+        if hit is not None:
+            k, no, fr, v = hit
+            key = self._heat_keys.get(no, "")
+            self.lbl_status.setText(f"scan {no} ({key}) frame {fr}: " + ("not fitted / hidden" if not np.isfinite(v)
+                                                                         else f"{v:.5g}"))
+
+    def _heat_clicked(self, ev):
+        hit = self._heat_at(ev.scenePos())
+        if hit is not None and np.isfinite(hit[3]) and hit[1] in self._heat_keys:
+            self.goto(self._heat_keys[hit[1]], hit[2])
 
     @staticmethod
     def _tip(x, y, data):
