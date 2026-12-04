@@ -17,6 +17,7 @@ import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from . import interlog
 from .compare import PALETTE, FrameFetcher, Pinned, parse_frames, scan_filter, scan_no
 from .peakfit import PeakFit, fit_gaussian
 from .widgets import SORT_ROLE, SortTableItem, adjustable_columns, fit_columns, save_columns
@@ -438,6 +439,12 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
             if c is None or c[0] != key:
                 with np.errstate(all="ignore"):
                     c = (key, self.fit(p.q, p.I, p.bg))
+                r = c[1]
+                interlog.log("fits", p.key, f"frame {p.frame}", f"avg {p.lo}-{p.hi}", src,
+                             f"q {self.q_range()[0]:.5f}-{self.q_range()[1]:.5f}", f"n_end {self.spin_nend.value()}",
+                             FIT_ON[self.cmb_on.currentIndex()], r.msg,
+                             f"centre {r.center:.6g}±{r.d_center:.2g}", f"fwhm {r.fwhm:.6g}±{r.d_fwhm:.2g}",
+                             f"amp {r.amp:.6g}±{r.d_amp:.2g}", f"area {r.area:.6g}±{r.d_area:.2g}")
             keep[p.id] = c
             rows.append((p, src, c[1]))
         self._cache = keep
@@ -701,3 +708,4 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         self.status.setText(f"Saved {len(self._rows)} rows to {os.path.basename(path)}")
+        interlog.action("export peak fits", path, f"{len(self._rows)} rows")

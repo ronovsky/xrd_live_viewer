@@ -1,0 +1,157 @@
+"""GUI test of the side panel layout and the reference-line style (v0.12):
+collapsible sections with adjustable heights (remembered), the pin list growing with its section,
+adjustable width / text size of the reference lines and hkl labels.
+
+    python tools/layout_test.py SCAN_OR_FOLDER [screenshot.png]
+"""
+import os
+import sys
+import tempfile
+import time
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from PySide6 import QtCore, QtWidgets  # noqa: E402
+
+from xrdlive.gui import MainWindow  # noqa: E402
+
+
+def wait(cond, timeout, app):
+    t0 = time.time()
+    while not cond():
+        app.processEvents(QtCore.QEventLoop.AllEvents, 50)
+        if time.time() - t0 > timeout:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def settle(app, n=10):
+    for _ in range(n):
+        app.processEvents()
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    src = sys.argv[1]
+    shot = sys.argv[2] if len(sys.argv) > 2 else None
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    tmp = tempfile.mkdtemp(prefix="xrdlive_lay_")
+    ini = os.path.join(tmp, "s.ini")
+    settings = QtCore.QSettings(ini, QtCore.QSettings.IniFormat)
+    w = MainWindow(src, 2.0, 0, None, settings=settings)
+    w.resize(1500, 1000)
+    w.show()
+    fails = []
+
+    def check(ok, what):
+        print(("ok   " if ok else "FAIL ") + what)
+        if not ok:
+            fails.append(what)
+
+    check(wait(lambda: w.scan is not None, 60, app), "scan opened")
+    settle(app)
+    st = w.stack
+    names = [s.name for s in st.sections]
+    check(names == ["folder", "scans", "display", "compare", "phases"], f"sections {names}")
+    sec = {s.name: s for s in st.sections}
+
+    # --- collapse / expand
+    h_disp = sec["display"].height()
+    sec["display"].btn.click()
+    settle(app)
+    check(not sec["display"].is_expanded() and sec["display"].height() <= sec["display"].header_height() + 1,
+          f"Display collapses to its header ({h_disp} → {sec['display'].height()} px)")
+    check(not sec["display"].body.isVisible(), "collapsed body hidden")
+    sec["display"].btn.click()
+    settle(app)
+    check(sec["display"].is_expanded() and sec["display"].body.isVisible()
+          and sec["display"].height() >= sec["display"].body.minimumSizeHint().height(),
+          f"Display expands again ({sec['display'].height()} px)")
+
+    # --- pin list grows with its section
+    cp = w.compare
+    nf = w.scan.n_frames
+    cp.ed_frames.setText(f"0-{nf - 1}:{max(1, nf // 12)}")
+    cp.add_frames()
+    settle(app)
+    h0 = cp.list.height()
+    hc0 = sec["compare"].height()
+    sec["folder"].btn.click()
+    sec["phases"].btn.click()
+    sec["display"].btn.click()
+    settle(app)
+    check(not sec["folder"].is_expanded() and not sec["phases"].is_expanded(), "folder, display, phases collapsed")
+    check(all(sec[n].height() <= sec[n].header_height() + 1 for n in ("folder", "phases", "display")),
+          "collapsed sections take only their header height")
+    check(sec["compare"].height() > hc0 + 100, f"freed height goes to the Compare section ({hc0} → "
+                                               f"{sec['compare'].height()} px)")
+    # drag the handle between Scans and Compare up as far as it goes
+    sizes = st.sizes()
+    i, j = st.indexOf(sec["compare"]), st.indexOf(sec["scans"])
+    give = sizes[j] - sec["scans"].minimumSizeHint().height()
+    sizes[i] += give
+    sizes[j] -= give
+    st.setSizes(sizes)
+    settle(app)
+    h1 = cp.list.height()
+    rows = cp.list.sizeHintForRow(0) or 18
+    check(h1 > h0 + 3 * rows, f"pin list grows with the Compare section ({h0} → {h1} px, "
+                              f"{h0 // rows} → {h1 // rows} rows of {len(cp.pins)})")
+    sec["display"].btn.click()
+    settle(app)
+    check(sec["display"].height() >= sec["display"].body.minimumSizeHint().height(),
+          f"re-opened Display gets its height back ({sec['display'].height()} px)")
+
+    # --- reference lines: width and label size
+    w._draw_phases()
+    settle(app)
+    lines = [it for p, it in w.phase_items if p is w.p1 and not hasattr(it, "textItem")]
+    check(bool(lines), f"{len(lines)} reference line sets drawn")
+    check(all(abs(it.opts["pen"].widthF() - 2.0) < 1e-6 for it in lines), "default line width 2 px")
+    check(all(t.textItem.font().pointSize() == 9 for t, *_ in w.labels1), "default hkl size 9 pt")
+    w.spin_line_w.setValue(4.0)
+    w.spin_label_pt.setValue(14)
+    w.chk_label_bold.setChecked(True)
+    settle(app)
+    lines = [it for p, it in w.phase_items if p is w.p1 and not hasattr(it, "textItem")]
+    check(all(abs(it.opts["pen"].widthF() - 4.0) < 1e-6 for it in lines), "line width set to 4 px")
+    check(all(t.textItem.font().pointSize() == 14 and t.textItem.font().bold() for t, *_ in w.labels1 + w.labels2),
+          "hkl labels 14 pt bold (pattern and stick strip)")
+    vis = [t for t, *_ in w.labels1 if t.isVisible()]
+    w.spin_label_pt.setValue(6)
+    settle(app)
+    vis_small = [t for t, *_ in w.labels1 if t.isVisible()]
+    check(len(vis_small) >= len(vis), f"smaller labels: more fit without overlap ({len(vis)} → {len(vis_small)})")
+    w.spin_label_pt.setValue(14)
+    settle(app)
+    if shot:
+        w.grab().save(shot)
+        print("screenshot", shot)
+
+    # --- remembered
+    sizes_before = st.sizes()
+    w._save_settings()
+    settings.sync()
+    w.close()
+    settle(app)
+    s2 = QtCore.QSettings(ini, QtCore.QSettings.IniFormat)
+    w2 = MainWindow(src, 2.0, 0, None, settings=s2)
+    w2.resize(1500, 1000)
+    w2.show()
+    settle(app, 20)
+    sec2 = {s.name: s for s in w2.stack.sections}
+    check(not sec2["folder"].is_expanded() and not sec2["phases"].is_expanded()
+          and sec2["compare"].is_expanded(), "collapsed sections remembered")
+    check(abs(sec2["compare"].height() - sec["compare"].height()) <= 25,
+          f"section heights remembered (Compare {sec['compare'].height()} → {sec2['compare'].height()} px)")
+    check(w2.spin_line_w.value() == 4.0 and w2.spin_label_pt.value() == 14 and w2.chk_label_bold.isChecked(),
+          "line width and hkl size remembered")
+    w2.close()
+    print("PASS" if not fails else f"FAILED: {fails}")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -104,3 +104,147 @@ def fit_columns(view):
 def save_columns(view, settings):
     h = view.header() if isinstance(view, QtWidgets.QTreeView) else view.horizontalHeader()
     settings.setValue(view._col_key, h.saveState())
+
+
+QWIDGETSIZE_MAX = (1 << 24) - 1
+
+
+class Section(QtWidgets.QWidget):
+    """A titled panel that collapses to its header when the header is clicked.
+
+    Meant to sit in a SectionStack (a vertical splitter), where its height is set by dragging the
+    handle below it. `grow` bodies (lists, tables) take extra height; others keep their natural
+    height and leave the extra space empty below.
+    """
+
+    def __init__(self, title: str, body: QtWidgets.QWidget, grow: bool = False, name: str = ""):
+        super().__init__()
+        self.name = name or title
+        self.body = body
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(1)
+        self.btn = QtWidgets.QToolButton()
+        self.btn.setText(title)
+        self.btn.setCheckable(True)
+        self.btn.setChecked(True)
+        self.btn.setArrowType(Qt.DownArrow)
+        self.btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.btn.setStyleSheet("QToolButton { border: none; font-weight: 600; text-align: left; }")
+        self.btn.setToolTip("Click to collapse / expand; drag the handle below a panel to change its height")
+        lay.addWidget(self.btn)
+        lay.addWidget(body, 1 if grow else 0)
+        if not grow:
+            lay.addStretch(1)
+        self.btn.toggled.connect(self.set_expanded)
+        self.on_toggle = None   # callback(section, expanded) set by SectionStack
+
+    def header_height(self) -> int:
+        return self.btn.sizeHint().height() + 2
+
+    def is_expanded(self) -> bool:
+        return self.btn.isChecked()
+
+    def set_expanded(self, on: bool):
+        on = bool(on)
+        if self.btn.isChecked() != on:
+            self.btn.setChecked(on)   # re-enters through toggled
+            return
+        self.btn.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+        self.body.setVisible(on)
+        self.setMaximumHeight(QWIDGETSIZE_MAX if on else self.header_height())
+        if self.on_toggle:
+            self.on_toggle(self, on)
+
+
+class SectionStack(QtWidgets.QSplitter):
+    """Vertical splitter of Sections: drag the handles to set heights, click headers to collapse.
+
+    Heights and collapsed sections are stored in `settings` under `key` (call save()).
+    """
+
+    def __init__(self, settings, key: str, parent=None):
+        super().__init__(Qt.Vertical, parent)
+        self.settings, self.key = settings, key
+        self.setChildrenCollapsible(False)
+        self.setHandleWidth(7)
+        self.setStyleSheet("QSplitter::handle:vertical { background: palette(mid); margin: 2px 30px; "
+                           "border-radius: 1px; }")
+        self.sections = []
+        self._restoring = False
+
+    def add(self, sec, stretch: int = 0):
+        sec.on_toggle = self._toggled
+        self.addWidget(sec)
+        self.setStretchFactor(self.count() - 1, stretch)
+        sec._stretch = stretch
+        if isinstance(sec, Section):
+            self.sections.append(sec)
+        return sec
+
+    def _takers(self, exclude):
+        """Indices of open sections that can take / give height, growing ones first."""
+        out = []
+        for k in range(self.count()):
+            w = self.widget(k)
+            if w is exclude or (isinstance(w, Section) and not w.is_expanded()):
+                continue
+            out.append(k)
+        return sorted(out, key=lambda k: -getattr(self.widget(k), "_stretch", 0))
+
+    def _toggled(self, sec, on):
+        if self._restoring:
+            return
+        i = self.indexOf(sec)
+        sizes = self.sizes()
+        if not on:
+            # hand the freed height to the open sections that grow (in proportion to their stretch)
+            free = sizes[i] - sec.header_height()
+            sizes[i] = sec.header_height()
+            takers = [k for k in self._takers(sec) if getattr(self.widget(k), "_stretch", 0) > 0]                 or self._takers(sec)[:1]
+            tot = sum(max(1, getattr(self.widget(k), "_stretch", 0)) for k in takers)
+            for k in takers:
+                sizes[k] += free * max(1, getattr(self.widget(k), "_stretch", 0)) // max(1, tot)
+            self.setSizes(sizes)
+            return
+        # give the re-opened section its natural height, taken from the tallest open sections
+        want = max(sec.sizeHint().height(), sec.minimumSizeHint().height())
+        need = want - sizes[i]
+        for k in sorted(self._takers(sec), key=lambda k: -sizes[k]):
+            if need <= 0:
+                break
+            floor = self.widget(k).minimumSizeHint().height()
+            take = min(need, max(0, sizes[k] - floor))
+            sizes[k] -= take
+            sizes[i] += take
+            need -= take
+        self.setSizes(sizes)
+
+    def restore(self):
+        """Re-apply the stored collapsed sections and heights (again once the window is laid out)."""
+        import json
+        try:
+            closed = set(json.loads(self.settings.value(self.key + "_closed", "[]", str)))
+        except Exception:
+            closed = set()
+        try:
+            sizes = [int(v) for v in json.loads(self.settings.value(self.key + "_sizes", "[]", str))]
+        except Exception:
+            sizes = []
+        self._restoring = True
+        try:
+            for s in self.sections:
+                s.set_expanded(s.name not in closed)
+        finally:
+            self._restoring = False
+        if len(sizes) == self.count():
+            from PySide6.QtCore import QTimer
+            self.setSizes(sizes)
+            QTimer.singleShot(0, lambda: self.setSizes(sizes))
+
+    def save(self):
+        import json
+        self.settings.setValue(self.key + "_sizes", json.dumps(self.sizes()))
+        self.settings.setValue(self.key + "_closed",
+                               json.dumps([s.name for s in self.sections if not s.is_expanded()]))

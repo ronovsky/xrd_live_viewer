@@ -18,7 +18,7 @@ import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from . import refine, scanio
+from . import interlog, refine, scanio
 
 AUTO = "__auto__"
 JOB_TIMEOUT_S = 300
@@ -505,6 +505,7 @@ class RefinePanel(QtWidgets.QWidget):
         if res is None or not res.get("ok"):
             err = (res or {}).get("error") or "no result"
             self.lbl_job.setText(f"Failed after {dt:.1f} s: {err}")
+            interlog.action("refinement failed", err, (res or {}).get("traceback") or tail or "")
             self.lbl_job.setStyleSheet(BAD_STYLE)
             detail = (res or {}).get("traceback") or tail
             if detail:
@@ -512,6 +513,8 @@ class RefinePanel(QtWidgets.QWidget):
             return
         self.lbl_job.setToolTip("")
         if res["kind"] == "calibrate":
+            interlog.action("calibrated", res.get("profile_path", ""), res.get("status", ""),
+                            f"Rwp {res.get('rwp', float('nan')):.4f}", res.get("notes", "") or "")
             self.lbl_job.setText(f"Calibrated: {res['status']}, Rwp {res['rwp']:.4f} ({dt:.1f} s)"
                                  + (f" — {res['notes']}" if res.get("notes") else "")
                                  + (f"\nplot: {res['plot']}" if res.get("plot") else ""))
@@ -524,6 +527,11 @@ class RefinePanel(QtWidgets.QWidget):
             res.update(self._job_ctx)
             self.fit = res
             self.lbl_job.setText(f"Fitted frame {res['frame']}: Rwp {res['rwp']:.4f} ({dt:.1f} s)")
+            interlog.action("le bail fit", res.get("key", ""), f"frame {res.get('frame')}", res.get("status", ""),
+                            f"Rwp {res['rwp']:.4f}", f"profile {res.get('profile_name', '')}",
+                            "; ".join(f"{n}: " + ", ".join(f"{k}={v}" for k, v in d.items()
+                                                           if isinstance(v, (int, float, str)))
+                                      for n, d in (res.get("phases") or {}).items()))
             self.lbl_job.setStyleSheet("color:#333")
             self._show_fit_text()
             self.show_overlay()

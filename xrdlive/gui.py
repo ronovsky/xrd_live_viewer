@@ -14,19 +14,22 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 
 from . import __version__
+from . import interlog
 from . import phases as ph
 from . import processing as proc
 from . import scanio
 from .compare import ComparePanel, scan_no
 from .refine_panel import RefinePanel
 from .fitwin import FitWindow
-from .widgets import SORT_ROLE, SortTreeItem, adjustable_columns, fit_columns, save_columns
+from .widgets import (SORT_ROLE, Section, SectionStack, SortTreeItem, adjustable_columns, fit_columns,
+                      save_columns)
 
 pg.setConfigOptions(imageAxisOrder="row-major", antialias=False, background="w", foreground="k")
 
 STICK_H = 0.6         # stick height (rows are 1 unit) leaving room for the hkl label above
 LABEL_PX = 12         # minimum spacing of vertical hkl labels in the pattern (pixels)
-LABEL_PT = 7
+LABEL_PT = 9          # default size of hkl labels (adjustable in the Reference phases panel)
+LINE_W = 2.0          # default width of the reference lines in the pattern (adjustable)
 HEATMAP_MIN_I = 15.0  # heatmap shows only the strong reference lines (it gets crowded)
 AXIS_W = 70  # fixed left-axis width so the 1D plot and the stick strip line up
 
@@ -186,8 +189,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def __init__(self, folder: Optional[str] = None, poll_s: Optional[float] = None,
                  depth: Optional[int] = None, phases_path: Optional[str] = None,
-                 settings: Optional[QtCore.QSettings] = None):
+                 settings: Optional[QtCore.QSettings] = None, log_dir: Optional[str] = None):
         super().__init__()
+        # interaction log (B18): only when a log folder is given (the program entry point does)
+        self.ilog = None
+        if log_dir:
+            self.ilog = interlog.InteractionLog(
+                log_dir, header=f"xrdlive {__version__}; folder {folder or '(last used)'}").install()
         self.setWindowTitle(f"XRD live viewer {__version__}")
         self.settings = settings or QtCore.QSettings("MA7305", "xrdlive")
         self.phases_path = phases_path or ph.DEFAULT_PATH
@@ -213,6 +221,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_ui()
         self._restore_settings(folder, poll_s, depth)
         self._load_phases()
+        self._last_frame_log = None
+        if self.ilog is not None:
+            from .uilog import UiWatcher
+            self.uiwatch = UiWatcher(self)
         self._start_backend()
         if self.settings.value("fit_open", False, bool):
             QTimer.singleShot(0, self.fitwin.open)
@@ -364,10 +376,9 @@ class MainWindow(QtWidgets.QMainWindow):
         dock = QtWidgets.QDockWidget("Data & display", self)
         dock.setObjectName("controls")
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
-        panel = QtWidgets.QWidget()
-        pl = QtWidgets.QVBoxLayout(panel)
+        self.stack = SectionStack(self.settings, "side_split")
 
-        g = QtWidgets.QGroupBox("Experiment folder (watched)")
+        g = QtWidgets.QWidget()
         gl = QtWidgets.QGridLayout(g)
         self.ed_folder = QtWidgets.QLineEdit()
         self.ed_folder.setPlaceholderText(r"e.g. \\server\visitor\ma7305\id31\20261201\PROCESSED_DATA")
@@ -385,7 +396,7 @@ class MainWindow(QtWidgets.QMainWindow):
         gl.addWidget(self.spin_poll, 2, 1)
         gl.addWidget(self.chk_newest, 3, 0, 1, 4)
         gl.addWidget(self.chk_follow, 4, 0, 1, 4)
-        pl.addWidget(g)
+        self.stack.add(Section("Experiment folder (watched)", g, name="folder"))
 
         self.tree = QtWidgets.QTreeWidget()
         self.tree.setHeaderLabels(["Scan", "No.", "Frames", "Modified", "Source", "Mask"])
@@ -394,10 +405,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tree.sortByColumn(3, Qt.DescendingOrder)   # newest first
         self.tree.setSortingEnabled(True)
         self._tree_cols_set = adjustable_columns(self.tree, self.settings, "tree_cols")
-        self.tree.setMinimumHeight(180)
-        pl.addWidget(self.tree, 2)
+        self.tree.setMinimumHeight(80)
+        self.stack.add(Section("Scans", self.tree, grow=True, name="scans"), 3)
 
-        g = QtWidgets.QGroupBox("Display")
+        g = QtWidgets.QWidget()
         gl = QtWidgets.QGridLayout(g)
         self.cmb_bg = QtWidgets.QComboBox()
         self.cmb_bg.addItems(proc.BG_MODES)
@@ -445,22 +456,26 @@ class MainWindow(QtWidgets.QMainWindow):
         gl.addWidget(self.chk_showbg, 7, 0, 1, 3)
         gl.addWidget(self.chk_ref, 8, 0)
         gl.addWidget(self.spin_ref, 8, 1)
-        pl.addWidget(g)
+        self.stack.add(Section("Display", g, name="display"))
 
         self.compare = ComparePanel(self)
-        pl.addWidget(self.compare)
+        self.compare.setTitle("")
+        self.compare.setFlat(True)
+        self.stack.add(Section("Compare frames (any scans)", self.compare, grow=True, name="compare"), 3)
         self.fitwin = FitWindow(self)
         self.btn_fitwin = QtWidgets.QPushButton("Peak fit — FWHM / amplitude vs scan… (F)")
         self.btn_fitwin.setToolTip("Open the analysis window: fit one peak (Gaussian on a linear background) "
                                    "in pinned frames or in chosen frames of many scans, also automatically "
                                    "for every new scan, and plot FWHM and amplitude against the scan number")
         self.btn_fitwin.clicked.connect(lambda: self.fitwin.open())
-        pl.addWidget(self.btn_fitwin)
 
-        g = QtWidgets.QGroupBox("Reference phases")
-        self.phase_layout = QtWidgets.QGridLayout(g)
-        self.phase_box = g
-        pl.addWidget(g)
+        g = QtWidgets.QWidget()
+        pv = QtWidgets.QVBoxLayout(g)
+        pv.setContentsMargins(4, 0, 4, 0)
+        self.phase_box = QtWidgets.QWidget()
+        self.phase_layout = QtWidgets.QGridLayout(self.phase_box)
+        self.phase_layout.setContentsMargins(0, 0, 0, 0)
+        pv.addWidget(self.phase_box)
         hb = QtWidgets.QHBoxLayout()
         self.spin_minI = QtWidgets.QDoubleSpinBox(minimum=0, maximum=100, value=5, decimals=1, suffix=" %")
         self.spin_minI.setToolTip("Draw lines only for reflections stronger than this (relative to strongest)")
@@ -477,8 +492,35 @@ class MainWindow(QtWidgets.QMainWindow):
         hb.addWidget(self.chk_hmlines)
         hb.addWidget(self.chk_hkl)
         hb.addWidget(self.btn_reload_ph)
-        pl.addLayout(hb)
-        pl.addStretch(0)
+        pv.addLayout(hb)
+        hb = QtWidgets.QHBoxLayout()
+        self.spin_line_w = QtWidgets.QDoubleSpinBox(minimum=0.5, maximum=8.0, value=LINE_W, singleStep=0.5,
+                                                    decimals=1, suffix=" px")
+        self.spin_line_w.setToolTip("Width of the reference lines in the pattern (sticks in the strip below "
+                                    "scale with it)")
+        self.spin_label_pt = QtWidgets.QSpinBox(minimum=5, maximum=24, value=LABEL_PT, suffix=" pt")
+        self.spin_label_pt.setToolTip("Text size of the hkl labels in the pattern and the stick strip")
+        self.chk_label_bold = QtWidgets.QCheckBox("bold")
+        self.chk_label_bold.setToolTip("Bold hkl labels")
+        hb.addWidget(QtWidgets.QLabel("line width"))
+        hb.addWidget(self.spin_line_w)
+        hb.addWidget(QtWidgets.QLabel("hkl size"))
+        hb.addWidget(self.spin_label_pt)
+        hb.addWidget(self.chk_label_bold)
+        hb.addStretch(1)
+        pv.addLayout(hb)
+        self.stack.add(Section("Reference phases", g, name="phases"), 1)
+        fb = QtWidgets.QWidget()
+        fl = QtWidgets.QVBoxLayout(fb)
+        fl.setContentsMargins(0, 2, 0, 2)
+        fl.addWidget(self.btn_fitwin)
+        fb.setMaximumHeight(fb.sizeHint().height())
+
+        panel = QtWidgets.QWidget()
+        pl = QtWidgets.QVBoxLayout(panel)
+        pl.setContentsMargins(4, 4, 4, 4)
+        pl.addWidget(self.stack, 1)
+        pl.addWidget(fb)
 
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
@@ -542,6 +584,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spin_minI.valueChanged.connect(lambda *_: self._draw_phases())
         self.chk_hmlines.toggled.connect(lambda *_: self._draw_phases())
         self.chk_hkl.toggled.connect(lambda *_: self._draw_phases())
+        self.spin_line_w.valueChanged.connect(lambda *_: self._draw_phases())
+        self.spin_label_pt.valueChanged.connect(lambda *_: self._draw_phases())
+        self.chk_label_bold.toggled.connect(lambda *_: self._draw_phases())
         self.vb1.sigXRangeChanged.connect(lambda *_: self._layout_labels())
         self.vb1.sigResized.connect(lambda *_: self._layout_labels())
         self.btn_reload_ph.clicked.connect(self._load_phases)
@@ -561,7 +606,8 @@ class MainWindow(QtWidgets.QMainWindow):
                         (Qt.Key_P, lambda: self.compare.pin_current()),
                         (Qt.Key_F, lambda: self.fitwin.open())):
             sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
-            sc.activated.connect(fn)
+            ks = QtGui.QKeySequence(key).toString()
+            sc.activated.connect(lambda fn=fn, ks=ks: (interlog.action("key", ks), fn()))
 
     # ------------------------------------------------------------------ settings
     def _restore_settings(self, folder, poll_s, depth):
@@ -588,6 +634,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spin_minI.setValue(float(s.value("minI", 5.0)))
         self.chk_hmlines.setChecked(s.value("hmlines", True, bool))
         self.chk_hkl.setChecked(s.value("hkl", True, bool))
+        self.spin_line_w.setValue(float(s.value("ref_line_w", LINE_W)))
+        self.spin_label_pt.setValue(int(s.value("hkl_pt", LABEL_PT)))
+        self.chk_label_bold.setChecked(s.value("hkl_bold", False, bool))
         self.spin_avg_m.setValue(int(s.value("avg_m", 0)))
         self.spin_avg_p.setValue(int(s.value("avg_p", 0)))
         try:
@@ -606,6 +655,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.restoreState(s.value("winstate"))
         if s.value("split") is not None:
             self.split.restoreState(s.value("split"))
+        self.stack.restore()
 
     def _save_settings(self):
         s = self.settings
@@ -626,6 +676,9 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("minI", self.spin_minI.value())
         s.setValue("hmlines", self.chk_hmlines.isChecked())
         s.setValue("hkl", self.chk_hkl.isChecked())
+        s.setValue("ref_line_w", self.spin_line_w.value())
+        s.setValue("hkl_pt", self.spin_label_pt.value())
+        s.setValue("hkl_bold", self.chk_label_bold.isChecked())
         s.setValue("avg_m", self.spin_avg_m.value())
         s.setValue("avg_p", self.spin_avg_p.value())
         s.setValue("phases_on", json.dumps({n: c.isChecked() for n, c in self.phase_checks.items()}))
@@ -634,6 +687,7 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("winstate", self.saveState())
         s.setValue("split", self.split.saveState())
         save_columns(self.tree, s)
+        self.stack.save()
         self.compare.save_pins()
         self.fitwin.save_settings()
         self.refine_panel.save_settings()
@@ -644,6 +698,9 @@ class MainWindow(QtWidgets.QMainWindow):
         QtCore.QMetaObject.invokeMethod(self.backend, "stop", Qt.BlockingQueuedConnection)
         self._wthread.quit()
         self._wthread.wait(5000)
+        if self.ilog is not None:
+            self.ilog.close()
+            self.ilog = None
         super().closeEvent(ev)
 
     # ------------------------------------------------------------------ backend
@@ -670,6 +727,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _configure_backend(self):
         roots = [r.strip().strip('"') for r in self.ed_folder.text().split(";") if r.strip()]
+        interlog.action("watch", "; ".join(roots), f"depth {self.spin_depth.value()}",
+                        f"poll {self.spin_poll.value():g} s")
         self.sigConfigure.emit(roots, self.spin_depth.value(), int(self.spin_poll.value() * 1000))
 
     def _browse(self):
@@ -734,6 +793,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tree.blockSignals(False)
 
         new_keys = set(srcs) - old_keys
+        if self._first_sources:
+            interlog.action("scans found", len(srcs))
+        elif new_keys:
+            interlog.action("new scans", ", ".join(sorted(new_keys)))
         self.compare.sources_changed(srcs, set() if self._first_sources else new_keys)
         self.fitwin.sources_changed(srcs, set() if self._first_sources else new_keys)
         if order:
@@ -756,6 +819,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if key == self.current_key and self.scan is not None:
             return
         self.current_key = key
+        interlog.action("open scan", key)
         self.statusBar().showMessage(f"Loading {key} …")
         self.sigRequest.emit(key)
         for i in range(self.tree.topLevelItemCount()):
@@ -769,6 +833,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if scan.key != self.current_key:
             return
         same = self.scan is not None and self.scan.key == scan.key
+        if not same:
+            interlog.action("scan loaded", scan.key, f"{scan.n_frames} frames", scan.source.path)
+        elif scan.n_frames != self.scan.n_frames:
+            interlog.action("scan grew", scan.key, f"{scan.n_frames} frames")
         self.scan = scan
         self.lbl_scan.setText(scan.key)
         self.lbl_scan.setToolTip(scan.source.path)
@@ -1095,6 +1163,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if hi > lo:
             self.avg_band.setRegion((lo - 0.5, hi + 0.5))
         self.lbl_frame.setToolTip(f"ΣI = {tot:.4g}")
+        fk = (s.key, f, lo, hi)
+        if fk != self._last_frame_log:
+            self._last_frame_log = fk
+            interlog.log("frames", s.key, f, f"#{s.frame_idx[f]:04d}", f"avg {lo}-{hi}",
+                         "playing" if self.btn_play.isChecked() else "")
         self._show_mask()
         self.refine_panel.update_active()
         self.refine_panel.show_overlay()
@@ -1184,6 +1257,9 @@ class MainWindow(QtWidgets.QMainWindow):
         minI = self.spin_minI.value()
         nf = self.scan.n_frames if self.scan is not None else 1
         ticks = []
+        lw = self.spin_line_w.value()
+        font = QtGui.QFont("Arial", self.spin_label_pt.value())
+        font.setBold(self.chk_label_bold.isChecked())
         for row, p in enumerate(on):
             col = QtGui.QColor(p.color)
             q, rel = p.q, p.rel
@@ -1194,14 +1270,14 @@ class MainWindow(QtWidgets.QMainWindow):
             c = QtGui.QColor(col)
             c.setAlpha(170)
             it = pg.PlotDataItem(*pairs(q[strong], 0, 1), connect="pairs",
-                                 pen=pg.mkPen(c, width=1, style=Qt.DashLine))
+                                 pen=pg.mkPen(c, width=lw, style=Qt.DashLine))
             it.setZValue(-5)
             self.p1.addItem(it, ignoreBounds=True)
             self.phase_items.append((self.p1, it))
             # stick strip: one row per phase, height ∝ intensity
             keep = rel >= min(minI, 1.0)
             st = pg.PlotDataItem(*pairs(q[keep], row, row + STICK_H * rel[keep] / 100.0), connect="pairs",
-                                 pen=pg.mkPen(col, width=2))
+                                 pen=pg.mkPen(col, width=max(2.0, lw + 0.5)))
             self.p2.addItem(st)
             self.phase_items.append((self.p2, st))
             ticks.append((row + 0.4, p.name))
@@ -1211,13 +1287,13 @@ class MainWindow(QtWidgets.QMainWindow):
                     if r.rel < minI:
                         continue
                     t1 = pg.TextItem(r.hkl, color=col, angle=90, anchor=(1, 0.5))
-                    t1.setFont(QtGui.QFont("Arial", LABEL_PT))
+                    t1.setFont(font)
                     t1.setZValue(-4)
                     self.p1.addItem(t1, ignoreBounds=True)
                     self.phase_items.append((self.p1, t1))
                     self.labels1.append((t1, r.q, r.rel))
                     t2 = pg.TextItem(r.hkl, color=col, anchor=(0.5, 1))
-                    t2.setFont(QtGui.QFont("Arial", LABEL_PT))
+                    t2.setFont(font)
                     t2.setPos(r.q, row + STICK_H * r.rel / 100.0)
                     self.p2.addItem(t2, ignoreBounds=True)
                     self.phase_items.append((self.p2, t2))
@@ -1256,8 +1332,11 @@ class MainWindow(QtWidgets.QMainWindow):
                         lst.append(it)
                 t.setVisible(ok)
 
-        cull(self.labels1, lambda a, b: LABEL_PX)
-        cull(self.labels2, lambda a, b: 3.5 * (len(a[0].textItem.toPlainText()) + len(b[0].textItem.toPlainText())) + 4,
+        pt = self.spin_label_pt.value() * (1.1 if self.chk_label_bold.isChecked() else 1.0)
+        sep1 = max(LABEL_PX, 1.45 * pt)     # vertical labels: line height of the font
+        cw = 0.5 * pt                       # half the width of one character (px)
+        cull(self.labels1, lambda a, b: sep1)
+        cull(self.labels2, lambda a, b: cw * (len(a[0].textItem.toPlainText()) + len(b[0].textItem.toPlainText())) + 4,
              key=lambda it: it[3])
         self._update_phase_line_y()
 

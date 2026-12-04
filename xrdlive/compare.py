@@ -23,6 +23,7 @@ import pyqtgraph as pg
 from PySide6 import QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from . import interlog
 from . import processing as proc
 
 PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#17becf",
@@ -394,7 +395,7 @@ class ComparePanel(QtWidgets.QGroupBox, FrameFetcher):
         self.list.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         self.list.setToolTip("Untick to hide; double-click to go to that scan and frame; right-click to change "
                              "the averaging of the selected pins and more")
-        self.list.setMinimumHeight(110)
+        self.list.setMinimumHeight(60)
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.btn_remove = QtWidgets.QPushButton("Remove")
         self.btn_clear = QtWidgets.QPushButton("Clear")
@@ -426,6 +427,7 @@ class ComparePanel(QtWidgets.QGroupBox, FrameFetcher):
         gl.addWidget(self.spin_off, 7, 1)
         gl.addWidget(self.chk_legend, 7, 2)
         gl.addWidget(self.chk_current, 8, 0, 1, 3)
+        gl.setRowStretch(3, 1)   # the list takes the height when the panel is made taller
 
         self.legend = pg.LegendItem(offset=(-10, 10), labelTextSize="8pt")
         self.legend.setParentItem(self.win.p1.getViewBox())
@@ -463,6 +465,7 @@ class ComparePanel(QtWidgets.QGroupBox, FrameFetcher):
             return None
         p = Pinned(key, int(frame), self._next_color(), int(minus), int(plus), auto)
         self.pins.append(p)
+        interlog.action("pin", key, f"frame {int(frame)}", f"-{int(minus)}/+{int(plus)}", "auto" if auto else "")
         self._touched = True
         it = QtWidgets.QListWidgetItem()
         it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
@@ -659,6 +662,8 @@ class ComparePanel(QtWidgets.QGroupBox, FrameFetcher):
         if rows:
             self._touched = True
         for r in sorted(set(rows), reverse=True):
+            interlog.action("unpin", self.pins[r].key, f"frame {self.pins[r].frame}",
+                            f"-{self.pins[r].minus}/+{self.pins[r].plus}")
             self.win.p1.removeItem(self.items[r])
             del self.items[r], self.pins[r]
             self.list.takeItem(r)

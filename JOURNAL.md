@@ -4,6 +4,60 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-04 — v0.12.0: interaction log
+
+**Request.** Log all user interaction (except mouse hover), pan / zoom and frame changes in their own files.
+
+**Decisions.**
+* `xrdlive/interlog.py` (Qt-free writer) + `xrdlive/uilog.py` (Qt hooks). Four streams, one file per
+  stream and day, in one folder per session: `actions`, `view`, `frames`, `fits`. Tab-separated text
+  with millisecond time stamps, so the streams can be lined up with each other and the data.
+* Controls are hooked generically through an application event filter on Polish (every widget, also
+  ones created later: dialogs, menus, phase check boxes); widgets are named by their attribute name
+  (`chk_log1d`, `compare.list`, `fit.spin_q0`, …) plus their text. Named events are added where a generic
+  hook says too little: scans found / opened / loaded / grown, pins, fits, calibration, Le Bail, export.
+  Status-bar messages and uncaught exceptions are logged too.
+* No file I/O in the GUI thread: lines go to a queue, a daemon thread writes them about once a second.
+* Size: ≈ 40–90 B per line. Estimate for a busy beamtime day 15–30 MB, ≈ 2–3 MB gzipped. Earlier
+  sessions are gzipped at start; above 2 GB the oldest sessions are deleted.
+* On by default from `python -m xrdlive` / `run_viewer.bat`; MainWindow logs only when given a log folder,
+  so the test tools do not write logs.
+
+**Tests.** New `tools/log_test.py` (scan 0181): 2241 lines, 92 kB in a short scripted session (42 B/line);
+all expected actions, frames (with averaging window), view ranges (named plots) and fits found; no hover;
+earlier session gzipped; 3.5 µs per queued line in the GUI thread; session end on close. All other tests
+pass (unit 22, layout, smoke, live, compare, fit, refine GUI).
+
+---
+
+## 2026-12-04 — v0.12.0: adjustable reference lines and hkl labels, collapsible side panel sections
+
+**Request.** Make the hkl lines and their labels in the diffractogram thicker and adjustable. Make the
+side panels (*Display*, *Compare frames*, …) collapsible with adjustable heights; the pin list showed only
+3 rows and should grow with its panel.
+
+**Decisions.**
+* *line width* (default 2 px, was 1) and *hkl size* (default 9 pt, was 7) plus *bold* in *Reference
+  phases*. Strip sticks follow the width (≥ 2 px); heatmap lines stay 1 px so they do not hide data.
+  The overlap culling of labels scales with the font (pattern: max(12 px, 1.45 × pt)).
+* The dock content is a vertical splitter of `Section`s (`widgets.Section`, `widgets.SectionStack`):
+  header button collapses to the header, splitter handles set heights. Height freed by collapsing goes to
+  the growing sections (scan list, pin list, by stretch 3:3:1 with phases); re-opening takes back the
+  natural height from the tallest open sections. Sizes are stored as a JSON list (not
+  `QSplitter.saveState`, which was overridden at the first layout) and re-applied after the first layout.
+* The pin list's grid row stretches; its minimum height dropped to 60 px so the panel can be made small.
+* The Peak fit button stays below the stack (not collapsible).
+* The Refinement tab is unchanged.
+
+**Tests.** New `tools/layout_test.py` (real scan 0181): Display collapses 270 → 19 px and re-opens to 270 px;
+with folder/display/phases collapsed the Compare section grows 288 → 459 px; dragging the handle grows
+the pin list 60 → 451 px (4 → 32 rows); line width 2 → 4 px and labels 9 → 14 pt bold applied in pattern
+and strip; 6 pt labels show 27 instead of 18; collapsed sections, heights and style remembered after a
+restart. Unit tests (22), `smoke_test.py`, `live_test.py`, `compare_test.py`, `fit_test.py`,
+`refine_gui_test.py` pass. Not checked on a real screen (offscreen only).
+
+---
+
 ## 2026-12-04 — v0.11.0: frame slider on its own line, pins of the last session
 
 **Request.** The frame slider was unusable (squeezed by the labels on the same line): put it on a new

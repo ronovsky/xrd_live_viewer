@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.11.0** (2026-12-04)
+Version covered: **0.12.0** (2026-12-04)
 
 ---
 
@@ -119,8 +119,11 @@ Hovering shows q, d, I and the nearest reflection (phase, hkl, d, I_rel).
 With *hkl labels* on (default), every reflection with I_rel ≥ *min I* is labelled with its hkl, in the
 phase colour: vertically at the top of the pattern and above each stick in the strip. Only labels inside
 the visible q window are shown. Overlapping labels are hidden, the stronger reflection winning (pattern:
-across all phases, ≥ 12 px apart; strip: per phase row), so zooming in reveals more. When reflections
-of one phase coincide (e.g. cubic 333/511), the label is the representative index.
+across all phases, ≥ max(12 px, 1.45 × label size) apart; strip: per phase row, by text width), so
+zooming in reveals more. When reflections of one phase coincide (e.g. cubic 333/511), the label is the
+representative index. *line width* (default 2 px, 0.5–8) sets the width of the dashed lines in the
+pattern (strip sticks: max(2, width + 0.5) px; heatmap lines stay 1 px); *hkl size* (default 9 pt,
+5–24) and *bold* set the label font in the pattern and the strip. All three are remembered.
 Default phases: Pt, Ir, IrO₂ (rutile) on; CeO₂ (the calibrant, a = 5.411651 Å), IrO₂ hollandite, α-Ti, β-Ti, TiO₂ rutile, TiO₂ anatase,
 δ-TiH₂, graphite-2H, diamond, turbostratic C, and the polymers Kapton (PI), PEEK, PTFE, Nafion (PFSA),
 PVDF (α), PE, PP (iPP α) off. Polymer lines are guides: positions from literature cells (Kapton,
@@ -145,6 +148,32 @@ masks, the frame bar turns red, shows the current frame's mask, and lists all ma
 **B14 — Threading.** All widget updates run in the GUI thread. Backend signals reach the window only
 through queued connections to bound slots. The worker's poll timer is stopped inside the worker thread
 before the app exits. The smoke and live tests fail if Qt reports any cross-thread warning.
+
+**B17 — Side panel layout.** The *Data & display* panel is a stack of sections: *Experiment folder*,
+*Scans*, *Display*, *Compare frames (any scans)* and *Reference phases*, followed by the *Peak fit* button.
+Clicking a section header collapses it to the header (▸) or opens it again (▾); dragging the handle
+between two sections sets their heights. Height freed by collapsing goes to the open sections that grow
+(scan list, pin list); a re-opened section gets back at least its natural height. The scan list and
+the pin list fill the height of their sections, so a taller *Compare frames* section shows more pins.
+Collapsed sections and heights are remembered (QSettings `side_split_sizes`, `side_split_closed`). When
+the panel is shorter than all open sections need, it scrolls.
+
+**B18 — Interaction log.** `python -m xrdlive` logs what the user does to text files in
+`logs/<YYYY-MM-DD_HHMMSS>/` next to the program (`--log-dir D` elsewhere, `--no-log` off; `logs/` is not
+in the repository). Lines are `date time.ms <TAB> what <TAB> details…`, one file per stream and day:
+* `actions_<date>.log`: session start (version, folder, Python, OS) and end; every click (buttons, check
+  boxes with on/off, section headers), value set in a combo / spin box / text field, menu entry, tab,
+  keyboard shortcut, pin list tick and double-click; folder watched; scans found / new / opened / loaded
+  / grown; pins added and removed; peak-fit export; calibrations and Le Bail fits (result or error);
+  status-bar messages; dialogs shown (title, text); uncaught exceptions with traceback.
+* `view_<date>.log`: every change of the x / y range of the pattern, heatmap, stick strip, peak trace and
+  the three plots of the peak-fit window (pan, zoom, auto range), at the rate they happen.
+* `frames_<date>.log`: every frame shown (scan, frame, file index, averaging window, playing).
+* `fits_<date>.log`: every peak fit computed in the peak-fit window (target, range, settings, result).
+Mouse hover is not logged. Lines are queued by the GUI thread (≈ 4 µs each) and written by a separate
+thread about once a second; at the next start, the files of earlier sessions are gzip-compressed and,
+above 2 GB in all, the oldest sessions are deleted. Files of a day that has ended are compressed during
+the session. The test windows of `tools/` do not log (no log folder given).
 
 **B15 — Frame comparison.** *Compare frames (any scans)* in the control panel collects frames from
 any number of scans:
@@ -359,5 +388,7 @@ Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xrayl
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
 | Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans, slider on its own line, pins of the last session: prompt, Load, Not now) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
 | Scan list columns B3 (No. column, resize/move/hide/sort, kept over polls and restarts) and peak fit B16 (range typed and dragged, current-frame overlay in raw / displayed modes, pins, frames of all scans with a window, end-point count, automatic fit of a new scan, plots with error bars vs scan number, go-to, table sorting, export, settings) | `python tools/fit_test.py <folder with ≥ 2 scans> [q0 q1 scan-no]` |
+| Side panel sections B17 (collapse, heights, pin list grows, remembered) and reference-line width / hkl label size B10 | `python tools/layout_test.py <scan.zip or folder> [screenshot.png]` |
+| Interaction log B18 (all four streams, no hover, session folder, earlier sessions gzipped, end line, cost per line) | `python tools/log_test.py <scan.zip>` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |

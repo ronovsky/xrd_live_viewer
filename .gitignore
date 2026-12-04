@@ -10,3 +10,4 @@ shots/
 .venv-refine/
 instrument_profiles/
 .rietx/
+logs/
