@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.12.0** (2026-12-04)
+Version covered: **0.12.1** (2026-12-04)
 
 ---
 
@@ -157,6 +157,8 @@ between two sections sets their heights. Height freed by collapsing goes to the 
 the pin list fill the height of their sections, so a taller *Compare frames* section shows more pins.
 Collapsed sections and heights are remembered (QSettings `side_split_sizes`, `side_split_closed`). When
 the panel is shorter than all open sections need, it scrolls.
+The *Refinement (rietx)* tab works the same way with two sections, *Instrument* and *Le Bail fit of
+the current frame*; their text boxes fill the section height (QSettings `refine_split_*`).
 
 **B18 — Interaction log.** `python -m xrdlive` logs what the user does to text files in
 `logs/<YYYY-MM-DD_HHMMSS>/` next to the program (`--log-dir D` elsewhere, `--no-log` off; `logs/` is not
@@ -388,7 +390,7 @@ Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xrayl
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
 | Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans, slider on its own line, pins of the last session: prompt, Load, Not now) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
 | Scan list columns B3 (No. column, resize/move/hide/sort, kept over polls and restarts) and peak fit B16 (range typed and dragged, current-frame overlay in raw / displayed modes, pins, frames of all scans with a window, end-point count, automatic fit of a new scan, plots with error bars vs scan number, go-to, table sorting, export, settings) | `python tools/fit_test.py <folder with ≥ 2 scans> [q0 q1 scan-no]` |
-| Side panel sections B17 (collapse, heights, pin list grows, remembered) and reference-line width / hkl label size B10 | `python tools/layout_test.py <scan.zip or folder> [screenshot.png]` |
+| Side panel sections B17 (collapse, heights, pin list grows, Refinement tab sections, remembered) and reference-line width / hkl label size B10 | `python tools/layout_test.py <scan.zip or folder> [screenshot.png]` |
 | Interaction log B18 (all four streams, no hover, session folder, earlier sessions gzipped, end line, cost per line) | `python tools/log_test.py <scan.zip>` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |

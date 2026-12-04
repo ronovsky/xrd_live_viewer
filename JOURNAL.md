@@ -4,6 +4,21 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-04 — v0.12.1: Refinement tab sections collapsible
+
+**Request.** Make the Refinement (rietx) tab collapsible like the Data & display panel.
+
+**Decisions.** Its two group boxes became `Section`s in a `SectionStack` (`refine_split`): *Instrument*
+and *Le Bail fit of the current frame*. Both grow (stretch 1:1); the instrument and fit text boxes fill
+their section (minimum 70 px, was a fixed 170 px), so collapsing one gives the other's result box the
+whole tab. Collapsed state and heights are remembered.
+
+**Tests.** `layout_test.py`: collapsing *Instrument* grows the Le Bail result box 143 → 553 px; collapsed
+state remembered after a restart. `refine_gui_test.py`, unit (22), `log_test.py`, `smoke_test.py`,
+`live_test.py`, `compare_test.py`, `fit_test.py` pass. Not checked on a real screen.
+
+---
+
 ## 2026-12-04 — v0.12.0: interaction log
 
 **Request.** Log all user interaction (except mouse hover), pan / zoom and frame changes in their own files.

@@ -19,6 +19,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from . import interlog, refine, scanio
+from .widgets import Section, SectionStack
 
 AUTO = "__auto__"
 JOB_TIMEOUT_S = 300
@@ -57,8 +58,10 @@ class RefinePanel(QtWidgets.QWidget):
     # ------------------------------------------------------------------ UI
     def _build(self):
         pl = QtWidgets.QVBoxLayout(self)
+        pl.setContentsMargins(4, 4, 4, 4)
+        self.stack = SectionStack(self.win.settings, "refine_split")
 
-        g = QtWidgets.QGroupBox("Instrument (calibrated on a standard, e.g. CeO₂)")
+        g = QtWidgets.QWidget()
         gl = QtWidgets.QGridLayout(g)
         self.ed_dir = QtWidgets.QLineEdit()
         self.ed_dir.setToolTip("Folder with the calibrations (one JSON per standard measurement). "
@@ -82,7 +85,7 @@ class RefinePanel(QtWidgets.QWidget):
         self.txt_inst = QtWidgets.QPlainTextEdit(readOnly=True)
         self.txt_inst.setFont(_mono())
         self.txt_inst.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
-        self.txt_inst.setMinimumHeight(170)
+        self.txt_inst.setMinimumHeight(70)
         gl.addWidget(QtWidgets.QLabel("Profiles"), 0, 0)
         gl.addWidget(self.ed_dir, 0, 1, 1, 2)
         gl.addWidget(b, 0, 3)
@@ -92,9 +95,11 @@ class RefinePanel(QtWidgets.QWidget):
         gl.addWidget(self.btn_cal, 2, 1, 1, 3)
         gl.addWidget(self.lbl_match, 3, 0, 1, 4)
         gl.addWidget(self.txt_inst, 4, 0, 1, 4)
-        pl.addWidget(g)
+        gl.setRowStretch(4, 1)
+        self.stack.add(Section("Instrument (calibrated on a standard, CeO₂)", g, grow=True,
+                               name="instrument"), 1)
 
-        g = QtWidgets.QGroupBox("Le Bail fit of the current frame")
+        g = QtWidgets.QWidget()
         gl = QtWidgets.QGridLayout(g)
         self.phase_box = QtWidgets.QWidget()
         self.phase_grid = QtWidgets.QGridLayout(self.phase_box)
@@ -118,7 +123,7 @@ class RefinePanel(QtWidgets.QWidget):
         self.lbl_job.setWordWrap(True)
         self.txt_fit = QtWidgets.QTextBrowser()
         self.txt_fit.setFont(_mono())
-        self.txt_fit.setMinimumHeight(170)
+        self.txt_fit.setMinimumHeight(70)
         gl.addWidget(QtWidgets.QLabel("Phases (from the reference phases):"), 0, 0, 1, 3)
         gl.addWidget(self.btn_shown, 0, 3)
         gl.addWidget(self.phase_box, 1, 0, 1, 4)
@@ -133,8 +138,9 @@ class RefinePanel(QtWidgets.QWidget):
         gl.addWidget(self.chk_overlay, 4, 2, 1, 2)
         gl.addWidget(self.lbl_job, 5, 0, 1, 4)
         gl.addWidget(self.txt_fit, 6, 0, 1, 4)
-        pl.addWidget(g)
-        pl.addStretch(1)
+        gl.setRowStretch(6, 1)
+        self.stack.add(Section("Le Bail fit of the current frame", g, grow=True, name="lebail"), 1)
+        pl.addWidget(self.stack, 1)
 
         # overlay curves in the pattern
         self.curve_calc = pg.PlotDataItem(pen=pg.mkPen((220, 30, 30), width=1.3))
@@ -179,6 +185,7 @@ class RefinePanel(QtWidgets.QWidget):
         self.spin_med.setValue(int(s.value("ref_median", 0)))
         self.chk_size.setChecked(s.value("ref_size", True, bool))
         self.chk_overlay.setChecked(s.value("ref_overlay", True, bool))
+        self.stack.restore()
         self.reload_profiles()
 
     def save_settings(self):
@@ -193,6 +200,7 @@ class RefinePanel(QtWidgets.QWidget):
         s.setValue("ref_median", self.spin_med.value())
         s.setValue("ref_size", self.chk_size.isChecked())
         s.setValue("ref_overlay", self.chk_overlay.isChecked())
+        self.stack.save()
 
     def shutdown(self):
         if self.proc is not None:

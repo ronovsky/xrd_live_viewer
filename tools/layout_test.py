@@ -1,5 +1,5 @@
 """GUI test of the side panel layout and the reference-line style (v0.12):
-collapsible sections with adjustable heights (remembered), the pin list growing with its section,
+collapsible sections with adjustable heights (remembered, also in the Refinement tab), the pin list growing with its section,
 adjustable width / text size of the reference lines and hkl labels.
 
     python tools/layout_test.py SCAN_OR_FOLDER [screenshot.png]
@@ -104,6 +104,22 @@ def main():
     check(sec["display"].height() >= sec["display"].body.minimumSizeHint().height(),
           f"re-opened Display gets its height back ({sec['display'].height()} px)")
 
+    # --- Refinement tab: two sections
+    w.dock_refine.raise_()
+    settle(app)
+    rs = w.refine_panel.stack
+    rsec = {s.name: s for s in rs.sections}
+    check(list(rsec) == ["instrument", "lebail"], f"refinement sections {list(rsec)}")
+    t0 = w.refine_panel.txt_fit.height()
+    rsec["instrument"].btn.click()
+    settle(app)
+    check(rsec["instrument"].height() <= rsec["instrument"].header_height() + 1,
+          "Instrument section collapses to its header")
+    t1 = w.refine_panel.txt_fit.height()
+    check(t1 > t0 + 50, f"Le Bail result box takes the freed height ({t0} → {t1} px)")
+    w.dock_controls.raise_()
+    settle(app)
+
     # --- reference lines: width and label size
     w._draw_phases()
     settle(app)
@@ -146,6 +162,9 @@ def main():
           and sec2["compare"].is_expanded(), "collapsed sections remembered")
     check(abs(sec2["compare"].height() - sec["compare"].height()) <= 25,
           f"section heights remembered (Compare {sec['compare'].height()} → {sec2['compare'].height()} px)")
+    rsec2 = {s.name: s for s in w2.refine_panel.stack.sections}
+    check(not rsec2["instrument"].is_expanded() and rsec2["lebail"].is_expanded(),
+          "collapsed Refinement section remembered")
     check(w2.spin_line_w.value() == 4.0 and w2.spin_label_pt.value() == 14 and w2.chk_label_bold.isChecked(),
           "line width and hkl size remembered")
     w2.close()

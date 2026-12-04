@@ -52,7 +52,7 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Phase info | lines carry hkl labels (toggle *hkl labels*; zoom in to see more); hovering shows phase, hkl, d and I_rel |
 | Line / label style | *line width* and *hkl size* (+ *bold*) under *Reference phases* |
 | Interaction log | everything you do (clicks, settings, pan/zoom, frames shown, fits, scans, errors; not mouse hover) goes to `logs/<session>/` as `actions`, `view`, `frames`, `fits` text files; `--no-log` to switch off, `--log-dir D` to put them elsewhere |
-| Side panel | click a section header (*Display*, *Compare frames*, …) to collapse it; drag the handle between sections to change their heights (the pin list grows with its section); remembered |
+| Side panel | click a section header (*Display*, *Compare frames*, …) to collapse it; drag the handle between sections to change their heights (the pin list grows with its section); same in the *Refinement* tab; remembered |
 | Lattice parameters | edit `xrdlive/phases.json`, then press *Reload* |
 | Live measurement | tick *Follow last frame*; *Auto-open newest scan* switches to new scans |
 | Integration mask | shown next to the scan name and in the *Mask* column; turns red if a scan mixes masks |
