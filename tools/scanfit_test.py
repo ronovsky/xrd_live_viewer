@@ -1,7 +1,7 @@
 """GUI test of scan fits and trends (R14–R16): per-phase options, fitting frames of a scan in the
 engine (parallel workers), skipping frames already fitted, the trend window (frame with the most of
 the phase per scan, frames of one scan), saved results read back by a new window, automatic fits of
-new scans.
+new scans, the scan fit browser (frame slider over the saved full fits).
 
     python tools/scanfit_test.py SCAN.zip [screenshot.png]
 """
@@ -90,12 +90,54 @@ def main():
     pt, ir = (r50.get("phases") or {}).get("Pt", {}), (r50.get("phases") or {}).get("Ir", {})
     check(ir.get("a") and ir["a"][1] in (None, 0) and pt.get("strain_pct") is not None,
           f"per-phase options used: Ir cell held {ir.get('a')}, Pt strain {pt.get('strain_pct')}")
-    files = os.listdir(res_dir) if os.path.isdir(res_dir) else []
-    check(len(files) == 1 and files[0].startswith(key), f"saved: {files}")
+    files = sorted(os.listdir(res_dir)) if os.path.isdir(res_dir) else []
+    check(len(files) == 2 and files[0].startswith(key) and files[0].endswith(refine.CURVES_SUFFIX)
+          and files[1].endswith(refine.RESULTS_SUFFIX), f"saved: {files}")
     # same setup again: nothing new to fit
     rp.fit_this_scan()
     check(wait(lambda: not rp.fitter.busy() and not rp.fitter.queue, 120, app), "second run finished")
     check("0 frames fitted" in rp.lbl_scan.text(), f"frames done are skipped: {rp.lbl_scan.text()!r}")
+    # every frame's full fit is saved; a frame without its curves file is fitted again
+    cps = {fr: refine.curves_path(res_dir, key, sid, fr) for fr in (40, 50, 60)}
+    check(all(os.path.isfile(c) for c in cps.values()) and all(r.get("curves") for r in recs.values()),
+          f"curves saved per frame ({os.path.getsize(cps[50]) // 1024 if os.path.isfile(cps[50]) else 0} kB each)")
+    full = refine.load_fit(cps[50]) if os.path.isfile(cps[50]) else {}
+    check(full.get("frame") == 50 and set(full.get("phase_curves") or {}) == {"Pt", "Ir"}
+          and len(full.get("y_calc") or []) == len(full.get("q") or [1]) and full.get("checks"),
+          "saved fit has curves, ticks and checks")
+    os.remove(cps[40])
+    rp.fit_this_scan()
+    check(wait(lambda: not rp.fitter.busy() and not rp.fitter.queue, 300, app), "third run finished")
+    check("1 frames fitted" in rp.lbl_scan.text() and os.path.isfile(cps[40]),
+          f"frame without curves fitted again: {rp.lbl_scan.text()!r}")
+
+    # scan fit browser: scan list, frame slider (stops on fitted frames), Fit view of each frame
+    sv = rp.scanview
+    rp.btn_scanview.click()
+    check(sv.isVisible() and sv.key() == key and sv.sid() == sid, f"browser opened on the open scan ({sv.key()})")
+    sv.set_frame(50)
+    check(wait(lambda: (sv.view.res or {}).get("frame") == 50, 30, app), "frame 50 read and shown")
+    names = [it.name() for it in sv.view.p_main.listDataItems() if it.name()]
+    check({"Pt", "Ir", "observed", "calculated", "background"} <= set(names) and "frame 50" in sv.view.lbl_title.text(),
+          f"Fit view of frame 50: {names}")
+    sv.slider.setValue(44)
+    check(sv.slider.value() == 40 and wait(lambda: (sv.view.res or {}).get("frame") == 40, 30, app),
+          "slider at 44 stops on fitted frame 40")
+    sv.step(1)
+    sv.step(1)
+    sv.step(1)
+    check(sv.slider.value() == 60 and wait(lambda: (sv.view.res or {}).get("frame") == 60, 30, app),
+          "▶ steps over fitted frames, stops at the last")
+    check("3 of 3 fitted" in sv.lbl_frame.text(), f"frame label: {sv.lbl_frame.text()!r}")
+    sv.view.p_main.setXRange(4.0, 5.0, padding=0)
+    sv.view._zoomed = True
+    sv.step(-1)
+    check(wait(lambda: (sv.view.res or {}).get("frame") == 50, 30, app)
+          and abs(sv.view.p_main.vb.viewRange()[0][0] - 4.0) < 1e-6, "zoom kept from frame to frame")
+    n_strip = sum(len(it.data) for it in sv.strip.getPlotItem().items if isinstance(it, __import__("pyqtgraph").ScatterPlotItem))
+    check(n_strip == 3, f"Rwp strip: {n_strip} frames")
+    if shot:
+        sv.grab().save(os.path.splitext(shot)[0] + "_fits.png")
 
     # trends
     tw = rp.trends

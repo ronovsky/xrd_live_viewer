@@ -466,8 +466,11 @@ cold start (no chaining between frames), with the phases, options, q range, medi
 tab at the time the scan was queued (the *setup*), on `workers` processes, and streams one
 `XRDLIVE_FRAME {json}` record per frame (cells, size, strain, scale, area, wt %, Rwp, GoF, DW, counts of
 ✖ / ⚠ checks, first problems). Records are appended to `<results>/<scan>__<setup id>.jsonl` (first
-line: the setup) and kept in memory by setup id; results of different setups are never mixed. Frames
-already fitted with a setup are skipped. Scans are fitted one at a time, in queue order; one
+line: the setup) and kept in memory by setup id; results of different setups are never mixed. The full
+fit of each frame (everything the Fit view draws: curves per phase, ticks, checks, statistics; floats to
+6 significant digits) is saved by the worker as `<results>/<scan>__<setup id>.fits/<frame>.json.gz`
+(~50 kB) and the record says so (`curves`). Frames already fitted with a setup are skipped, unless their
+curves file is missing (fitted before v0.18): those are fitted again. Scans are fitted one at a time, in queue order; one
 calibration / single-frame fit can run beside it. With *automatic*, every new scan is queued; a scan
 still being measured is queued again whenever ≥ 5 new frames are in, or when it has not grown for 60 s.
 At start (and when the results folder changes) the engine reads the folder back (`job` kind "collect").
@@ -494,6 +497,20 @@ as in the main heatmap; x linked). Every fitted frame of every scan of the serie
 some frames were fitted, each fills the rows up to halfway to its fitted neighbours; cells not fitted
 (or hidden as fits with problems) stay blank. The status line shows scan, frame and value under the
 mouse; a click shows that scan and its fitted frame.
+
+**R17 — Scan fit browser** (*Fits…* in the Refinement tab, *Show the fits frame by frame…* in Trends):
+the saved fits of whole scans browsed like the main viewer. Left: series (setup, newest first), a scan
+filter (numbers / ranges / names) and the list of fitted scans of that series (scan, number, frames
+fitted, frames with a ✖ check or a failed fit; newest first, sortable); it opens on the scan shown in
+the main window (or the one asked for). Right: the Fit view (R12) of one frame, a strip of Rwp against
+frame (✖ / failed frames as red crosses; click = go to that frame; red line = current frame) and a frame
+bar: slider and spin box over all frames of the scan that stop on the nearest fitted frame, ◀ ▶ (and
+← →) for the previous / next fitted frame, Home / End, and "i of n fitted, (avg lo–hi), Rwp". A zoom
+of the pattern is kept from frame to frame (y follows the visible window); double-click resets. The
+file of a frame is read in a worker thread; the last 48 are kept in memory. A failed frame shows its
+error; a frame without curves says to fit the scan again with the same settings. *main viewer follows*
+shows the same scan and frame in the main window. While the browser is open, a click in the Trends
+window (point, row, heatmap cell) shows that frame in it too. The list updates as fits come in.
 
 Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-started sequential fits
 (rietx `refine_sequential`) as an alternative to cold per-frame fits; trend panel next to the heatmap.

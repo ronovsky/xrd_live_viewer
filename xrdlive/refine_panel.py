@@ -21,6 +21,7 @@ from PySide6.QtCore import Qt
 from . import interlog, refine, scanio
 from .compare import parse_frames, scan_filter
 from .fitview import FitView
+from .scanfitview import ScanFitView
 from .trendwin import ScanFitter, TrendWindow
 from .widgets import Section, SectionStack
 
@@ -240,6 +241,10 @@ class RefinePanel(QtWidgets.QWidget):
         self.btn_trends = QtWidgets.QPushButton("Trends…")
         self.btn_trends.setStyleSheet("font-weight:600")
         self.btn_trends.setToolTip("Refined parameters (amount, a, c, size, strain, Rwp) against the scan number")
+        self.btn_scanview = QtWidgets.QPushButton("Fits…")
+        self.btn_scanview.setStyleSheet("font-weight:600")
+        self.btn_scanview.setToolTip("Browse the fit of every frame of the fitted scans (scan list, frame slider, "
+                                     "Fit view)")
         self.ed_res = QtWidgets.QLineEdit()
         self.ed_res.setToolTip("Folder where every frame fit is saved (one file per scan and setup) and read "
                                "back at start. One per experiment.")
@@ -253,7 +258,8 @@ class RefinePanel(QtWidgets.QWidget):
         gl.addWidget(self.spin_sp, 1, 1)
         gl.addWidget(self.spin_workers, 1, 2, 1, 2)
         gl.addWidget(self.btn_fit_scan, 2, 0, 1, 2)
-        gl.addWidget(self.btn_trends, 2, 2, 1, 2)
+        gl.addWidget(self.btn_trends, 2, 2)
+        gl.addWidget(self.btn_scanview, 2, 3)
         gl.addWidget(self.ed_sscans, 3, 0, 1, 2)
         gl.addWidget(self.btn_fit_scans, 3, 2, 1, 2)
         gl.addWidget(self.chk_sauto, 4, 0, 1, 3)
@@ -284,6 +290,9 @@ class RefinePanel(QtWidgets.QWidget):
         self.btn_view_fit.clicked.connect(self.open_fit_view)
         self.fitter = ScanFitter(self)
         self.trends = TrendWindow(self, self.fitter)
+        self.scanview = ScanFitView(self, self.fitter)
+        self.btn_scanview.clicked.connect(lambda: self.scanview.open(self.trends.sid(), self.win.scan.key if self.win.scan is not None else None,
+                                                                     self.win.frame if self.win.scan is not None else None))
         self.fitter.status.connect(self.lbl_scan.setText)
         self.btn_fit_scan.clicked.connect(self.fit_this_scan)
         self.btn_fit_scans.clicked.connect(self.fit_these_scans)
@@ -370,9 +379,11 @@ class RefinePanel(QtWidgets.QWidget):
         s.setValue("ref_scan_auto", self.chk_sauto.isChecked())
         s.setValue("ref_results_dir", self.ed_res.text())
         self.trends.save_settings()
+        self.scanview.save_settings()
         self.stack.save()
 
     def shutdown(self):
+        self.scanview.shutdown()
         for pr in (self.proc, self.fitter.proc):
             if pr is not None:
                 pr.kill()

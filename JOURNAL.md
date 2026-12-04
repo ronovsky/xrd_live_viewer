@@ -4,6 +4,31 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.18.0: browse the fits of whole scans frame by frame
+
+**Request.** The Fit view of whole-scan fits should work like the main viewer: a slider to move between
+frames and the scans in a list to switch between them.
+
+**Decisions.** Scan jobs only kept the numbers per frame, so there was nothing to draw. Each worker now
+saves the full result dict (the same one a single-frame fit gives the Fit view, shared as
+`refine.result_dict`) as one gzipped JSON per frame in `<scan>__<setup>.fits/` next to the results file,
+floats rounded to 6 digits: ~50 kB per frame (101 frames ≈ 5 MB per scan and setup). One file per frame
+keeps appends safe with parallel workers and lets the browser read just the frame shown, in a worker
+thread (no file I/O in the GUI thread), with a small cache so sliding back and forth is instant. Frames
+fitted before this version have no curves: the engine fits them again on the next run with the same
+setup instead of skipping them (the rest stays skipped). The browser is its own window (series, scan
+list with ✖ counts, the Fit view embedded, an Rwp-vs-frame strip to spot where a fit breaks down, frame
+slider snapping to fitted frames); FitView gained an embedded mode that keeps a zoom between frames.
+Clicks in the Trends window also move the browser when it is open; "main viewer follows" is optional
+(off: moving through fits should not reload big scans in the main window by default).
+
+**Tests.** scanfit_test: curves file per frame (52 kB) with phase curves, ticks and checks; a deleted
+curves file → that frame alone fitted again; browser opens on the open scan, frame 50 shown with
+Pt/Ir/observed/calculated/background, slider at 44 stops on 40, ▶ stops at the last fitted frame,
+"3 of 3 fitted", zoom kept from frame to frame, Rwp strip with 3 frames. All other tests OK.
+
+---
+
 ## 2026-12-05 — v0.17.0: heatmap of fitted parameters (frame × scan)
 
 **Request.** A plotting option showing the selected fitted parameters as a heatmap with the frame on y

@@ -354,6 +354,9 @@ class TrendWindow(QtWidgets.QWidget):
         gl.addWidget(self.chk_heat, (len(PARAMS) + 1) // 2, 0, 1, 2)
         cl.addWidget(g)
 
+        self.btn_fits = QtWidgets.QPushButton("Show the fits frame by frame…")
+        self.btn_fits.setToolTip("Scan list, frame slider and the Fit view of each fitted frame of this series")
+        cl.addWidget(self.btn_fits)
         self.btn_export = QtWidgets.QPushButton("Export all frames of this setup…")
         self.btn_clear = QtWidgets.QPushButton("Forget this setup's results")
         self.btn_clear.setToolTip("Removes them from the window (the saved files stay in the results folder)")
@@ -444,6 +447,7 @@ class TrendWindow(QtWidgets.QWidget):
         self.chk_all.toggled.connect(lambda *_: self.redraw())
         self.chk_hide.toggled.connect(lambda *_: self.redraw())
         self.btn_export.clicked.connect(self.export)
+        self.btn_fits.clicked.connect(self.open_fits)
         self.btn_clear.clicked.connect(self._clear)
         self.table.itemDoubleClicked.connect(self._row_goto)
         self._mode_enable()
@@ -838,7 +842,16 @@ class TrendWindow(QtWidgets.QWidget):
             key, frame = points[0].data()
             self.goto(key, frame)
 
-    def goto(self, key, frame):
+    def open_fits(self, key=None, frame=None):
+        if key is None:
+            key = self.cmb_scan.currentText() or (self.win.scan.key if self.win.scan is not None else None)
+        self.panel.scanview.open(self.sid(), key, frame)
+
+    def goto(self, key, frame, fits=True):
+        """Show that scan and frame in the main window (and in the scan fit browser when it is open)."""
+        sv = getattr(self.panel, "scanview", None)
+        if fits and sv is not None and sv.isVisible():
+            sv.show_frame(self.sid(), key, frame)
         w = self.win
         if w.scan is not None and w.scan.key == key:
             w.set_frame(int(frame))

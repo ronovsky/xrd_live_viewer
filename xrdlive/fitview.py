@@ -35,16 +35,21 @@ def _pm(v, e, fmt="{:.4f}"):
 
 
 class FitView(QtWidgets.QWidget):
-    def __init__(self, win):
-        super().__init__(win, Qt.Window)
+    def __init__(self, win, embedded: bool = False):
+        """embedded: a child widget (the scan fit browser) instead of its own window."""
+        if embedded:
+            super().__init__()
+        else:
+            super().__init__(win, Qt.Window)
         self.win = win
+        self.embedded = embedded
         self.res: Optional[dict] = None
         self.setWindowTitle("Fit view (Le Bail / Rietveld)")
         s = win.settings
-        geo = s.value("fitview_geom")
+        geo = None if embedded else s.value("fitview_geom")
         if geo is not None:
             self.restoreGeometry(geo)
-        else:
+        elif not embedded:
             self.resize(1400, 850)
 
         self.glw = pg.GraphicsLayoutWidget()
@@ -70,6 +75,11 @@ class FitView(QtWidgets.QWidget):
         self.legend = self.p_main.addLegend(offset=(10, 10), labelTextSize="9pt")
         self.box = None
         self.p_main.vb.sigRangeChanged.connect(self._place_box)
+        # embedded (frames shown one after another): a zoom is kept from frame to frame, y follows the
+        # visible q window; double-click resets
+        self._zoomed = False
+        self.p_main.vb.sigRangeChangedManually.connect(lambda *_: setattr(self, "_zoomed", True))
+        self.glw.scene().sigMouseClicked.connect(self._dbl)
 
         self.chk_phases = QtWidgets.QCheckBox("phases filled")
         self.chk_phases.setChecked(s.value("fitview_phases", True, bool))
@@ -117,14 +127,20 @@ class FitView(QtWidgets.QWidget):
 
     def save_settings(self):
         s = self.win.settings
-        s.setValue("fitview_geom", self.saveGeometry())
+        if not self.embedded:
+            s.setValue("fitview_geom", self.saveGeometry())
         for k, c in (("phases", self.chk_phases), ("hkl", self.chk_hkl), ("marks", self.chk_marks),
                      ("sqrt", self.chk_sqrt)):
             s.setValue(f"fitview_{k}", c.isChecked())
 
-    def set_result(self, res: dict):
+    def set_result(self, res: Optional[dict], message: str = ""):
+        """Show a fit result; None clears the view and shows `message` instead."""
         self.res = res
         self.redraw()
+        if res is None:
+            self.lbl_title.setText(message)
+            self.txt.setHtml(f"<p>{html.escape(message)}</p>")
+            return
         self.txt.setHtml(self.report_html(res))
 
     # ------------------------------------------------------------------ colours
@@ -137,7 +153,13 @@ class FitView(QtWidgets.QWidget):
         return out
 
     # ------------------------------------------------------------------ drawing
+    def _dbl(self, ev):
+        if ev.double():
+            self._zoomed = False
+            self.redraw()
+
     def redraw(self):
+        xr = self.p_main.vb.viewRange()[0]
         for p in (self.p_main, self.p_tick, self.p_diff):
             p.clear()
         self.legend.clear()
@@ -146,7 +168,8 @@ class FitView(QtWidgets.QWidget):
             return
         avg = f", frames {r['lo']}–{r['hi']}" if r.get("hi", 0) > r.get("lo", 0) else ""
         meth = "Rietveld" if r.get("method") == "rietveld" else "Le Bail"
-        self.setWindowTitle(f"{meth} fit — view")
+        if not self.embedded:
+            self.setWindowTitle(f"{meth} fit — view")
         self.lbl_title.setText(f"{r.get('key', '')} frame {r.get('frame', '')}{avg}: {meth} "
                                f"{', '.join(r.get('phases', {}))}  —  Rwp {r['rwp']:.4f}")
         q = _arr(r["q"])
@@ -261,9 +284,15 @@ class FitView(QtWidgets.QWidget):
                                + "<br>".join(lines) + "</div>", anchor=(1, 0), border=pg.mkPen("#999"))
         self.p_main.addItem(box, ignoreBounds=True)
         self.box = box
-        self.p_main.enableAutoRange()
-        self.p_diff.enableAutoRange()
-        self.p_main.autoRange()
+        if self.embedded and self._zoomed:
+            self.p_main.setXRange(*xr, padding=0)
+            for p in (self.p_main, self.p_diff):
+                p.vb.setAutoVisible(y=True)
+                p.vb.enableAutoRange(axis="y")
+        else:
+            self.p_main.enableAutoRange()
+            self.p_diff.enableAutoRange()
+            self.p_main.autoRange()
         self._place_box()
 
     def _place_box(self, *_):

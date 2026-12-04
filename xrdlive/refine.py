@@ -971,6 +971,59 @@ def source_from_dict(d: dict):
                              mtime=float(d.get("mtime") or 0.0), mask=d.get("mask", ""))
 
 
+def result_dict(out: FitOutput, pr, note, why, q_in, sig, options) -> dict:
+    """Everything the Fit view draws (curves, ticks, checks, statistics, per-phase numbers)."""
+    phases = {}
+    for n, d in out.phases.items():
+        phases[n] = {k: (list(v) if isinstance(v, tuple) else v) for k, v in d.items()}
+    return dict(status=out.status, rwp=out.rwp, seconds=out.seconds,
+                profile_path=pr.path, profile_name=pr.name, profile_note=note, mismatch=why,
+                q=_arr(out.q), y_obs=_arr(out.y_obs), y_calc=_arr(out.y_calc), y_bg=_arr(out.y_bg),
+                phases=phases, diagnostics=[d for d in out.diagnostics if d.startswith(("warning", "error"))],
+                phase_curves={n: _arr(v) for n, v in out.phase_curves.items()}, ticks=out.ticks,
+                stats=_jsonable(out.stats), summary=out.summary, regions=out.regions, unmatched=out.unmatched,
+                unmatched_calc=out.unmatched_calc, diag_rows=out.diag_rows, candidates=_jsonable(out.candidates),
+                choice=out.choice, checks=[list(c) for c in out.checks], background_note=out.background_note,
+                rietx_verdict=out.rietx_verdict, suggestions=out.suggestions, method=out.method,
+                fractions={k: list(v) for k, v in out.fractions.items()}, edges=out.edges,
+                options=dict(FIT_DEFAULTS, **(options or {})),
+                sigma=_arr(np.interp(out.q, np.asarray(q_in, float),
+                                     np.asarray(sig, float))) if sig is not None else None)
+
+
+CURVES_SUFFIX = ".fits"   # folder next to the results file: one gzipped JSON per fitted frame
+
+
+def curves_path(results_dir: str, key: str, sid: str, frame: int) -> str:
+    """Saved full fit (as drawn in the Fit view) of one frame of a scan fit."""
+    return os.path.join(results_dir, f"{key}__{sid}{CURVES_SUFFIX}", f"{int(frame):05d}.json.gz")
+
+
+def _round_floats(x, sig=6):
+    if isinstance(x, float):
+        return float(f"{x:.{sig}g}")
+    if isinstance(x, dict):
+        return {k: _round_floats(v, sig) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_round_floats(v, sig) for v in x]
+    return x
+
+
+def save_fit(path: str, res: dict):
+    import gzip
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".part"
+    with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=6) as f:
+        json.dump(_round_floats(res), f, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+def load_fit(path: str) -> dict:
+    import gzip
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        return json.load(f)
+
+
 def frame_record(out: FitOutput, **ctx) -> dict:
     """Compact per-frame result for trends (no curves)."""
     keep = ("a", "c", "scale", "area", "area_frac", "wf", "size_nm", "size_esd", "strain_pct", "strain_esd",
@@ -989,11 +1042,20 @@ def _scan_task(args) -> dict:
     """Fit one frame (runs in a worker process)."""
     import warnings as _w
     _w.simplefilter("ignore")
-    (q, I, sig, meta, ents, pr, note, why, setup, ctx) = args
+    (q, I, sig, meta, ents, pr, note, why, setup, ctx, cpath) = args
     try:
         out = lebail(q, I, sig, meta, ents, pr, tuple(setup["q_range"]), setup["median"], True, note,
                      options=setup["options"])
-        return frame_record(out, profile_name=pr.name, mismatch=why, **ctx)
+        curves = False
+        if cpath:
+            try:
+                full = result_dict(out, pr, note, why, q, sig, setup["options"])
+                full.update(ok=True, kind="lebail", key=ctx["key"], frame=ctx["frame"], lo=ctx["lo"], hi=ctx["hi"])
+                save_fit(cpath, full)
+                curves = True
+            except Exception:
+                curves = False
+        return frame_record(out, profile_name=pr.name, mismatch=why, curves=curves, **ctx)
     except Exception as e:
         return dict(ok=False, error=f"{type(e).__name__}: {e}", **ctx)
 
@@ -1013,6 +1075,8 @@ def fit_scan(job: dict, emit) -> dict:
     nf = sc.n_frames
     frames = list(range(nf)) if job.get("frames") is None else [p for p in job["frames"] if 0 <= p < nf]
     skip = set(job.get("skip") or [])
+    if job.get("results_dir"):   # frames fitted before curves were saved (< v0.18) are fitted again
+        skip = {p for p in skip if os.path.exists(curves_path(job["results_dir"], src.key, job["setup_id"], p))}
     frames = [p for p in frames if p not in skip]
     ents = phase_entries(job["phases"], job.get("phases_path"))
     setup, sid = job["setup"], job["setup_id"]
@@ -1035,7 +1099,8 @@ def fit_scan(job: dict, emit) -> dict:
         if pr is None:
             emit(dict(ok=False, error=note, **ctx))
             continue
-        tasks.append((np.asarray(sc.q, float), I, sig, meta, ents, pr, note, why, setup, ctx))
+        cpath = curves_path(job["results_dir"], src.key, sid, p) if job.get("results_dir") else ""
+        tasks.append((np.asarray(sc.q, float), I, sig, meta, ents, pr, note, why, setup, ctx, cpath))
     path = None
     if job.get("results_dir"):
         os.makedirs(job["results_dir"], exist_ok=True)
@@ -1153,22 +1218,7 @@ def run_job(job: dict) -> dict:
                      None if sig is None else np.asarray(sig, float), meta, ents, pr,
                      tuple(job["q_range"]) if job.get("q_range") else None, int(job.get("median") or 0),
                      bool(job.get("refine_size", True)), note, options=job.get("options"))
-        phases = {}
-        for n, d in out.phases.items():
-            phases[n] = {k: (list(v) if isinstance(v, tuple) else v) for k, v in d.items()}
-        return dict(ok=True, kind=kind, status=out.status, rwp=out.rwp, seconds=out.seconds,
-                    profile_path=pr.path, profile_name=pr.name, profile_note=note, mismatch=why,
-                    q=_arr(out.q), y_obs=_arr(out.y_obs), y_calc=_arr(out.y_calc), y_bg=_arr(out.y_bg),
-                    phases=phases, diagnostics=[d for d in out.diagnostics if d.startswith(("warning", "error"))],
-                    phase_curves={n: _arr(v) for n, v in out.phase_curves.items()}, ticks=out.ticks,
-                    stats=_jsonable(out.stats), summary=out.summary, regions=out.regions, unmatched=out.unmatched, unmatched_calc=out.unmatched_calc,
-                    diag_rows=out.diag_rows, candidates=_jsonable(out.candidates), choice=out.choice,
-                    checks=[list(c) for c in out.checks], background_note=out.background_note,
-                    rietx_verdict=out.rietx_verdict, suggestions=out.suggestions, method=out.method,
-                    fractions={k: list(v) for k, v in out.fractions.items()}, edges=out.edges,
-                    options=dict(FIT_DEFAULTS, **(job.get("options") or {})),
-                    sigma=_arr(np.interp(out.q, np.asarray(job["q"], float),
-                                         np.asarray(sig, float))) if sig is not None else None)
+        return dict(ok=True, kind=kind, **result_dict(out, pr, note, why, job["q"], sig, job.get("options")))
     raise ValueError(f"unknown job kind {kind!r}")
 
 
