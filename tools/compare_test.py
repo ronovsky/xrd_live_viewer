@@ -250,10 +250,45 @@ def main():
         app.processEvents()
         w.grab().save(shot)
         print("screenshot:", shot)
+    # frame slider on its own line
+    check(w.slider.width() > 0.5 * w.width(), f"frame slider on its own line: {w.slider.width()} of {w.width()} px")
+    # pins remembered for the next start
     cp.clear()
     check(not cp.pins and not cp.legend.isVisible(), "clear")
+    pa = cp._new_pin(a, 3, 1, 2)
+    pb = cp._new_pin(b, 5, 0, 0)
+    cp._fill([pa, pb])
+    cp.list.item(1).setCheckState(Qt.Unchecked)
+    want = [(p.key, p.frame, p.minus, p.plus, p.color) for p in cp.pins]
+    w._save_settings()
     check(not warnings, f"Qt threading warnings: {len(warnings)}")
     w.close()
+    app.processEvents()
+    w2 = MainWindow(folder, 2.0, 0, None, settings=settings)
+    w2.show()
+    w2.chk_newest.setChecked(False)
+    cp2 = w2.compare
+    ok = wait(lambda: cp2.restore_box is not None and cp2.restore_box.isVisible(), 60, app)
+    check(ok and "2 pinned frame(s)" in cp2.restore_box.text(), "restart: asks whether to load the 2 pins of the last session")
+    if ok:
+        cp2.restore_box.buttons()[0].click()   # "Load"
+    check(wait(lambda: len(cp2.pins) == 2 and all(p.q is not None for p in cp2.pins), 60, app),
+          "Load: both pins back with data")
+    got = [(p.key, p.frame, p.minus, p.plus, p.color) for p in cp2.pins]
+    check(got == want, f"same scans, frames, windows and colours: {got}")
+    check(cp2.list.item(1).checkState() == Qt.Unchecked and cp2.pins[0].n == 4, "hidden pin stays hidden; window 2-5 averaged")
+    w2.close()
+    app.processEvents()
+    # declining keeps the saved list for the next start
+    w3 = MainWindow(folder, 2.0, 0, None, settings=settings)
+    w3.show()
+    ok = wait(lambda: w3.compare.restore_box is not None and w3.compare.restore_box.isVisible(), 60, app)
+    if ok:
+        [bt for bt in w3.compare.restore_box.buttons() if bt.text() == "Not now"][0].click()
+    app.processEvents()
+    w3._save_settings()
+    check(ok and not w3.compare.pins and len(w3.compare.saved_pins()) == 2, "Not now: nothing loaded, list kept for later")
+    w3.close()
     print("COMPARE TEST", "FAILED: " + "; ".join(fails) if fails else "OK")
     sys.exit(1 if fails else 0)
 

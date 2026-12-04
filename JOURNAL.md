@@ -4,6 +4,31 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-04 — v0.11.0: frame slider on its own line, pins of the last session
+
+**Request.** The frame slider was unusable (squeezed by the labels on the same line): put it on a new
+line. Remember the pinned frames with their details and, at the next start, ask whether to preload them.
+
+**Decisions.**
+* Frame bar split in two lines: scan / mask / instrument flags, averaging and Play; then ◀ slider ▶ and
+  the frame label. The slider gets all the remaining width (≥ 300 px).
+* Pins are stored in QSettings `cmp_pins` (JSON: scan key, frame, −m/+p, auto, colour, shown) on every
+  change and on exit; intensities are not stored (they are re-read, only the needed frames). The saved
+  list is overwritten only after pins are added or removed in this session, so starting the viewer and
+  declining does not lose it.
+* The question is a non-blocking (window-modal) message box opened once, 0.3 s after the first non-empty
+  scan list, so the window is up and live data keep coming while it waits. Scans missing from the
+  folder are named and skipped. *Not now* leaves a *Load the N pinned frames of the last session*
+  entry in the pin list's right-click menu.
+* Scan fits of the peak-fit window are not restored (the automatic rule and settings are).
+
+**Tests.** `compare_test.py` new checks pass: slider width 1424 of 2144 px; restart asks about the 2 pins;
+*Load* brings back the same scans, frames, windows, colours, hidden state, and the window 2–5 averages
+4 frames; *Not now* loads nothing and keeps the list. Unit tests (22), `fit_test.py`, `smoke_test.py`,
+`live_test.py`, `refine_gui_test.py` pass.
+
+---
+
 ## 2026-12-04 — v0.10.0: scan-number column, adjustable columns, peak fit window
 
 **Request.** Scan number as the second column of the scan list; columns easily adjustable. Peak

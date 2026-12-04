@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.10.0** (2026-12-04)
+Version covered: **0.11.0** (2026-12-04)
 
 ---
 
@@ -59,7 +59,9 @@ present, and the same number of points as the scan's first frame. Rejected frame
 retried on the next poll. With *Follow last frame* on, the slider jumps to the newest
 frame on each update.
 
-**B6 — Frame navigation.** Slider, ◀/▶, ←/→ (±1), PgUp/PgDn (±10), Home/End,
+**B6 — Frame navigation.** The frame bar has two lines: scan name, mask and instrument flags,
+averaging (B6a) and Play on the first; ◀, the frame slider (full width) ▶ and the frame label on the
+second, so long labels never squeeze the slider. Slider, ◀/▶, ←/→ (±1), PgUp/PgDn (±10), Home/End,
 Space = play/pause, click or drag the red line in the heatmap.
 
 **B6a — Averaging the shown frame.** *average −m / +p* next to the frame slider (default 0/0 = single
@@ -186,8 +188,14 @@ any number of scans:
   at the centre frame.
 * **Export.** *Export…* writes the shown pinned curves (current mode, without log and offset) as
   tab-separated q/I column pairs with a header listing the frames and the frames averaged.
-* **Not saved.** Pinned frames are not kept between sessions (the averaging window and the automatic
-  rule are).
+* **Pins of the last session.** The pinned frames (scan, frame, averaging window, automatic flag,
+  colour, shown/hidden) are saved whenever they change and on exit; their data are not saved. When the
+  next session finds its scans, a message asks "Load the N pinned frame(s) of scans … again?" (details
+  list every pin; scans not in the folder are named and skipped). *Load* pins them again, reading the
+  frames as in *Storage*; *Not now* loads nothing and keeps the saved list, which can still be loaded
+  from the pin list's right-click menu until pins are added or removed in this session (then the saved
+  list is replaced by the current one). If none of the scans is in the folder, only the status bar says
+  so.
 
 **B16 — Peak fit and analysis window.** *Peak fit — FWHM / amplitude vs scan…* (key F) opens a
 separate window. It stays alive when closed, so automatic fits continue in the background.
@@ -349,7 +357,7 @@ Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xrayl
 | Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM, peak normalization, Gaussian peak fit B16, scan-number sort) | `python tests/test_core.py` or `python -m pytest -q` |
 | Calibration and Le Bail (R3, R5, R6), with rietx | `.venv-refine\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
-| Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
+| Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans, slider on its own line, pins of the last session: prompt, Load, Not now) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
 | Scan list columns B3 (No. column, resize/move/hide/sort, kept over polls and restarts) and peak fit B16 (range typed and dragged, current-frame overlay in raw / displayed modes, pins, frames of all scans with a window, end-point count, automatic fit of a new scan, plots with error bars vs scan number, go-to, table sorting, export, settings) | `python tools/fit_test.py <folder with ≥ 2 scans> [q0 q1 scan-no]` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |

@@ -373,6 +373,9 @@ class ComparePanel(QtWidgets.QGroupBox, FrameFetcher):
         self.items = []          # PlotDataItems in the pattern, parallel to self.pins
         self.hm_marks = []       # frame markers in the heatmap
         self._step = 0.0
+        self._touched = False    # pins added/removed in this session (then the saved list is replaced)
+        self._saved_state = None
+        self.restore_box = None
         try:
             self.auto = json.loads(win.settings.value("cmp_auto", "{}", str))
         except Exception:
@@ -460,6 +463,7 @@ class ComparePanel(QtWidgets.QGroupBox, FrameFetcher):
             return None
         p = Pinned(key, int(frame), self._next_color(), int(minus), int(plus), auto)
         self.pins.append(p)
+        self._touched = True
         it = QtWidgets.QListWidgetItem()
         it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
         it.setCheckState(Qt.Checked)
@@ -651,6 +655,9 @@ class ComparePanel(QtWidgets.QGroupBox, FrameFetcher):
 
     # ------------------------------------------------------------------ list actions
     def _remove_rows(self, rows, redraw=True):
+        rows = list(rows)
+        if rows:
+            self._touched = True
         for r in sorted(set(rows), reverse=True):
             self.win.p1.removeItem(self.items[r])
             del self.items[r], self.pins[r]
@@ -690,7 +697,93 @@ class ComparePanel(QtWidgets.QGroupBox, FrameFetcher):
             menu.addSeparator()
             menu.addAction("Remove", self.remove_selected)
         menu.addAction("Clear all", self.clear)
+        saved = self.saved_pins()
+        if saved and self._saved_state is None:
+            menu.addSeparator()
+            menu.addAction(f"Load the {len(saved)} pinned frames of the last session",
+                           lambda: self.restore_pins(saved))
         menu.exec(self.list.mapToGlobal(pos))
+
+    # ------------------------------------------------------------------ pins of the last session
+    def pins_state(self) -> list:
+        return [dict(key=p.key, frame=p.frame, minus=p.minus, plus=p.plus, auto=p.auto, color=p.color,
+                     shown=self.list.item(i).checkState() == Qt.Checked)
+                for i, p in enumerate(self.pins)]
+
+    def save_pins(self):
+        """Remember the pinned frames (scan, frame, window, colour, shown) for the next start.
+        The list of the last session is kept until pins are added or removed in this one."""
+        if not self._touched:
+            return
+        st = json.dumps(self.pins_state())
+        if st != self._saved_state:
+            self.win.settings.setValue("cmp_pins", st)
+            self._saved_state = st
+
+    def saved_pins(self) -> list:
+        try:
+            v = json.loads(self.win.settings.value("cmp_pins", "[]", str))
+            return [d for d in v if isinstance(d, dict) and "key" in d and "frame" in d]
+        except Exception:
+            return []
+
+    def offer_restore(self):
+        """At start-up: if the last session had pinned frames, ask whether to load them again
+        (non-blocking message box; the list stays saved if the user declines)."""
+        saved = self.saved_pins()
+        if not saved or self.pins:
+            return
+        srcs = self.win.sources
+        have = [d for d in saved if d["key"] in srcs]
+        missing = sorted({d["key"] for d in saved if d["key"] not in srcs})
+        scans = sorted({d["key"] for d in have}, key=scan_no)
+        if not have:
+            self.win.statusBar().showMessage(
+                f"{len(saved)} pinned frame(s) of the last session: their scans are not in this folder", 8000)
+            return
+        names = ", ".join(scan_no(k) for k in scans[:12]) + (" …" if len(scans) > 12 else "")
+        text = (f"The last session had {len(saved)} pinned frame(s) in {len(scans) + len(missing)} scan(s).\n"
+                f"Load the {len(have)} pinned frame(s) of scans {names} again?")
+        if missing:
+            text += f"\n\n{len(missing)} scan(s) are not in this folder and are skipped."
+        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Question, "Pinned frames of the last session",
+                                    text, parent=self.win)
+        box.setDetailedText("\n".join(
+            f"{d['key']}  frame {d['frame']}" + (f"  avg −{d.get('minus', 0)}/+{d.get('plus', 0)}"
+                                                 if d.get("minus") or d.get("plus") else "")
+            + ("" if d["key"] in srcs else "   (not found)") for d in saved))
+        b_yes = box.addButton("Load", QtWidgets.QMessageBox.AcceptRole)
+        box.addButton("Not now", QtWidgets.QMessageBox.RejectRole)
+        box.setDefaultButton(b_yes)
+        box.setWindowModality(Qt.WindowModal)
+        box.finished.connect(lambda *_: (box.clickedButton() is b_yes) and self.restore_pins())
+        self.restore_box = box
+        box.open()
+
+    def restore_pins(self, saved=None) -> int:
+        """Pin the frames of the last session again (scans not in the folder are skipped)."""
+        saved = self.saved_pins() if saved is None else saved
+        new = []
+        for d in saved:
+            if d["key"] not in self.win.sources:
+                continue
+            p = self._new_pin(d["key"], int(d["frame"]), int(d.get("minus", 0)), int(d.get("plus", 0)),
+                              bool(d.get("auto", False)))
+            if p is None:
+                continue
+            if d.get("color"):
+                p.color = d["color"]
+                r = self._row(p)
+                self.list.item(r).setForeground(QtGui.QColor(p.color))
+                self.items[r].setPen(pg.mkPen(p.color, width=1.2))
+            if not d.get("shown", True):
+                self.list.blockSignals(True)
+                self.list.item(self._row(p)).setCheckState(Qt.Unchecked)
+                self.list.blockSignals(False)
+            new.append(p)
+        self._fill(new)
+        self.win.statusBar().showMessage(f"Loaded {len(new)} pinned frame(s) of the last session", 6000)
+        return len(new)
 
     def _shown(self):
         return [(p, c) for i, (p, c) in enumerate(zip(self.pins, self.items))
@@ -739,6 +832,7 @@ class ComparePanel(QtWidgets.QGroupBox, FrameFetcher):
         fw = getattr(w, "fitwin", None)
         if fw is not None:
             fw.schedule()   # pinned frames may have changed
+        self.save_pins()
         # heatmap: mark pinned frames of the open scan (band = averaged frames)
         for m in self.hm_marks:
             w.p3.removeItem(m)

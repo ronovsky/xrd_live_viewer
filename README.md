@@ -59,6 +59,7 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Same frames in every new scan | In that dialog tick *Also pin these frames in every new scan*; the *auto-pin* checkbox in the panel turns it on and off |
 | Scan list columns | *No.* shows the scan number. Drag column edges to resize, drag headers to reorder, click a header to sort, right-click the header to hide/show columns or fit them. The layout is remembered |
 | Peak FWHM / amplitude vs scan | *Peak fit…* (or F) opens the analysis window. Set the q range (type it, drag the orange region, or *= view*), the number of end points averaged for the linear background, then tick *fit all pinned frames* and/or give frames (e.g. `15`, average −2/+3) and scans (`101-120`) and press *Fit these scans*. Tick *fit every new scan automatically* to keep it running. Amplitude, FWHM and centre are plotted against scan number with error bars; click a point to open that frame; *Export table…* |
+| Pins after a restart | The pinned frames are remembered. At the next start the viewer asks whether to load them again (*Load* / *Not now*); *Not now* keeps them for the right-click menu of the pin list |
 | Colour scale | drag the levels in the histogram to the right of the heatmap |
 
 ## Phase fitting with rietx (optional)

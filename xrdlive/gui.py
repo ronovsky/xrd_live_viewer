@@ -205,6 +205,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._levels_key = None
         self._updating_line = False
         self._first_sources = True
+        self._restore_offered = False   # pins of the last session offered once, when scans are found
         self._pending_frame = None  # (scan key, frame) to show once that scan is loaded
         self._cur_key = None        # cache of the averaged current pattern
         self._cur_val = None
@@ -248,10 +249,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spin_avg_p = QtWidgets.QSpinBox(minimum=0, maximum=500, prefix="+")
         for wd in (self.lbl_avg, self.spin_avg_m, self.spin_avg_p):
             wd.setToolTip(tip)
-        for w in (self.lbl_scan, self.lbl_mask, self.lbl_inst, self.btn_prev, self.slider, self.btn_next, self.lbl_frame,
-                  self.lbl_avg, self.spin_avg_m, self.spin_avg_p, self.btn_play, self.spin_fps):
-            bar.addWidget(w, 1 if w is self.slider else 0)
+        # line 1: scan, mask and instrument flags, averaging, play; line 2: the frame slider (full width)
+        for w in (self.lbl_scan, self.lbl_mask, self.lbl_inst):
+            bar.addWidget(w)
+        bar.addStretch(1)
+        for w in (self.lbl_avg, self.spin_avg_m, self.spin_avg_p, self.btn_play, self.spin_fps):
+            bar.addWidget(w)
         vl.addLayout(bar)
+        bar2 = QtWidgets.QHBoxLayout()
+        bar2.addWidget(self.btn_prev)
+        bar2.addWidget(self.slider, 1)
+        bar2.addWidget(self.btn_next)
+        bar2.addWidget(self.lbl_frame)
+        self.slider.setMinimumWidth(300)
+        vl.addLayout(bar2)
 
         # --- plots
         self.split = QtWidgets.QSplitter(Qt.Horizontal)
@@ -623,6 +634,7 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("winstate", self.saveState())
         s.setValue("split", self.split.saveState())
         save_columns(self.tree, s)
+        self.compare.save_pins()
         self.fitwin.save_settings()
         self.refine_panel.save_settings()
 
@@ -730,6 +742,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.open_scan(newest)
             elif self.chk_newest.isChecked() and not self._first_sources and newest in new_keys:
                 self.open_scan(newest)
+        if srcs and not self._restore_offered:
+            self._restore_offered = True
+            QTimer.singleShot(300, self.compare.offer_restore)   # pins of the last session?
         self._first_sources = False
 
     def _tree_selected(self):
