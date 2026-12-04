@@ -84,6 +84,7 @@ The tab sits next to *Data & display*. The viewer runs rietx from `.venv-refine`
 | Check the mask | The frame bar shows `instrument: ✔ CeO2 matches` or, in red, `⚠ CeO2 mask/setup ≠ scan`. The CeO₂ and the scans should be integrated with the same mask; otherwise widths and sizes are approximate. |
 | Instrument parameters | Printed in the tab: λ, distance, mask, U V W X Y, zero, Rwp, instrumental FWHM. |
 | Fit a frame | Tick the phases (*= shown phases* copies the reference-line toggles), set the q range (*= view* takes the zoomed window), then *Fit frame*. The frame shown is fitted (averaged over the frame-bar window if set). Results in red are UNRELIABLE. The fit (red) and its background (green) are drawn over the pattern. |
+| Le Bail or Rietveld | *Method*: Le Bail (free peak intensities: cells, size, strain) or Rietveld (intensities from the crystal structures: also weight fractions; B factors and texture can be fitted). |
 | Fit options | Cell fit/fix; Size and Microstrain auto/fit/fix (*auto*: fitted with and without, kept only if > 3 esd or clearly needed by the BIC); Zero shift fix/fit; Background *auto* (rietx picks the number of Chebyshev terms) or a set number. |
 | Judge the fit | *Fit view…* (opens after each fit): observed, calculated, background and each phase filled, reflection ticks with hkl, ▼ peaks no phase explains, ○ calculated peaks not in the data, difference curve, and the checks (✔ ⚠ ✖) with the model comparison. Look at the fit first; the statistics are never enough alone. |
 
@@ -104,7 +105,7 @@ with the reason printed.
 .venv-refine\Scripts\python -m xrdlive.refine profiles --profiles "\\path\to\experiment\instrument_profiles" --for "\\path\to\scan.zip"
 ```
 
-**3. Le Bail fit of one frame.** Results flagged UNRELIABLE hit the ±2 % cell or 2 nm size limits. Options: `--cell fit|fix --size auto|fit|fix --strain auto|fit|fix --zero fix|fit --bg auto|N`; the quality checks are printed at the end.
+**3. Le Bail fit of one frame.** Results flagged UNRELIABLE hit the ±2 % cell or 2 nm size limits. Options: `--method lebail|rietveld --cell fit|fix --size auto|fit|fix --strain auto|fit|fix --zero fix|fit --bg auto|N` (Rietveld: `--biso fix|fit --texture none|sh4|sh6`); the quality checks are printed at the end.
 
 ```powershell
 .venv-refine\Scripts\python -m xrdlive.refine lebail "\\path\to\scan.zip" --frame 80 --phases Pt,Ir --q 4.3,5.6 --median 7 --plot fit.png --profiles "\\path\to\experiment\instrument_profiles"

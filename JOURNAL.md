@@ -4,6 +4,43 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-04 — v0.15.0: Rietveld option; background diving at the range end fixed
+
+**Reports.** Photo of scan 05_electrolyzer_Pt_GDE 0055 frames 13–15, Pt, q 2–10: the background
+dives at the high-q end (auto background; setting the number of terms did not help). Request:
+Rietveld (structure factors) as an alternative to Le Bail in the Refinement tab.
+
+**Cause of the dive.** rietx generates reflections up to 0.5° 2θ beyond the fitted range
+(`REFLECTION_MARGIN_DEG`, chosen for lab Cu data). At 120 keV (λ ≈ 0.103 Å) that is ≈ 0.53 Å⁻¹, so with
+the range ending at q 10, Pt 620 (q 10.14) and 533 (q 10.52) are in the model with only a tail in the
+range. In Le Bail their intensities are free; with broad (6 nm) Lorentzian tails they and the last
+Chebyshev terms trade, and the background dives while the phase fills the gap (visible as the blue
+fill at the end of the photo). The number of terms only moves the trade around.
+Measured (0055 not on this machine): scan 0181 frame 50, Pt/Ir/IrO₂/α-Ti, q 2–10, 11 terms:
+background at the end 57 % of the data floor, phases 144 % of the calculated intensity there; with
+reflections only up to 0.05 Å⁻¹ beyond the range: 110 %, 8 %. MEA scan 0199, 6 terms: 29 % → 93 %.
+*Fix:* Le Bail uses a 0.05 Å⁻¹ margin (rietx's module constant set for the fit, restored after);
+Rietveld keeps rietx's (tail intensities fixed by the structure). New check: background at either
+end below 70 % of the local data floor. If it still fires: end the range between peaks, fewer terms,
+or fix the size.
+*Also found:* with nothing to stop it, microstrain ran to 8–10 % on scan 0199 (a weak Pt signal on a
+large broad background): a "phase" that is a broad hump. Bounded at 2 % and flagged at the bound.
+
+**Rietveld.** rietx mode "rietveld" with our stages (scale + background → cell → broadening →
+"structure": B per atom and/or spherical-harmonics texture, by option). Weight fractions from rietx's
+QPA (Z·M·V, with esd). Tests: CeO₂ standard, B fitted: a 5.41200 Å, Rwp 0.143 (Le Bail 0.092),
+B(Ce) −0.24 Å² flagged as unphysical — an intensity fall-off with q not in the model (to look at:
+polarization/solid-angle normalisation of the integration, absorption). MEA 0199 Pt with SH4 texture:
+Rwp 0.021, B −0.3 ± 8 (undetermined, flagged). Scan 0181 frame 50, four phases, SH4: Rwp 0.41, Ir not
+seen, IrO₂ cell at bound, wt % Pt 2.9 ± 1.8, IrO₂ 3.0 ± 2.1, α-Ti 94 ± 2.5 — not usable (fit
+immature), as the checks say. Weight fractions only count the modelled crystalline phases.
+
+**Tests.** test_core 22 passed; smoke, live, compare, fit, layout, log, yrange OK; refine_gui_test
+adds: B/texture disabled for Le Bail; Rietveld with texture → weight fractions summing to 1, texture
+per phase, Rietveld named in result and Fit view: OK.
+
+---
+
 ## 2026-12-04 — v0.14.0: Le Bail fit options, quality checks, Fit view
 
 **Request.** Show the refined pattern with background and phases deconvolved (like the IrOx figure) to

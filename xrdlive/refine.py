@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import contextlib
 import json
 import os
 import sys
@@ -364,6 +365,9 @@ class FitOutput:
     background_note: str = ""
     rietx_verdict: str = ""
     suggestions: List[str] = field(default_factory=list)
+    method: str = "lebail"
+    fractions: Dict[str, tuple] = field(default_factory=dict)   # Rietveld: name -> (weight fraction, esd)
+    edges: List[dict] = field(default_factory=list)              # background vs data at the range ends
 
 
 def _diag_lines(r) -> List[str]:
@@ -441,7 +445,18 @@ def size_nm_from_lor(lor_size_deg: float, wl: float) -> Optional[float]:
 #: strain then add no broadening), "auto" (fitted with and without; kept only if it lowers the BIC
 #: and is > 3 esd, the contract's rule 4). Background: "auto" = rietx's own Chebyshev order choice
 #: (BIC on the channels between peaks + Durbin–Watson stop), or a number of Chebyshev terms.
-FIT_DEFAULTS = dict(cell="fit", size="auto", strain="auto", zero="fix", bg="auto", bg_terms=8, seed_bg=True)
+#: method: "lebail" (free intensity per reflection: cells and widths only) or "rietveld" (intensities
+#: from the structure: also weight fractions; B factors and texture as chosen).
+FIT_DEFAULTS = dict(method="lebail", cell="fit", size="auto", strain="auto", zero="fix", bg="auto", bg_terms=8,
+                    seed_bg=True, biso="fix", texture="none")
+#: Le Bail: reflections generated only up to this far (Å⁻¹) beyond the fitted q range. rietx uses
+#: 0.5° 2θ, sized for lab data; at 120 keV that is ≈ 0.5 Å⁻¹ (≈ 25 peak widths), so reflections with
+#: only a tail in the range get free Le Bail intensities and trade with the background at the end of
+#: the range (the background "dives" there). Rietveld keeps rietx's margin: there those intensities
+#: are fixed by the structure.
+LEBAIL_MARGIN_Q = 0.05
+STRAIN_MAX = 0.02     # microstrain bound (Δd/d): beyond it the "phase" is a broad hump standing in for background
+EDGE_FLOOR = 0.7      # background at a range end below 70 % of the local data floor = it dives there
 SIGNIF = 3.0          # a refined term must be > SIGNIF esd to be called measured
 RWP_IMMATURE = 0.35   # rietx: above this the fit is "immature" (model or start wrong)
 DW_SYSTEMATIC = 1.0   # Durbin–Watson below this = the residual is a structure, not noise
@@ -473,7 +488,13 @@ def _background(data, wl, opts, tth_lim):
 
 
 def _fit_once(phases, profile, wl, data, bg, opts, size_on, strain_on, cell_tol, lor_max):
+    rietveld = opts.get("method") == "rietveld"
     st = make_structure(phases)
+    if rietveld and opts.get("texture", "none") != "none":
+        from rietx.params.vector import lowest_texture_order
+        for ph in st.phases:  # spherical harmonics at the lowest order the Laue class allows (≥ 4), or the chosen one
+            want = int(str(opts["texture"]).replace("sh", "") or 4)
+            ph.texture = rx.SphericalHarmonicTexture(order=max(want, lowest_texture_order(ph.space_group)))
     # guard rails for unattended per-frame fits: a weak phase must not wander to another phase's
     # peaks or turn into a broad hump that soaks up the background (set before Refinement copies st)
     for ph in st.phases:
@@ -483,6 +504,7 @@ def _fit_once(phases, profile, wl, data, bg, opts, size_on, strain_on, cell_tol,
         ph.lor_size.max = lor_max
         ph.lor_size.min = 0.0
         ph.lor_strain.min = 0.0
+        ph.lor_strain.max = STRAIN_MAX * 360.0 / np.pi  # rietx: FWHM = X·tanθ in °2θ, X = 2ε·180/π
     inst = profile.to_instrument(wl)
     inst.background = bg.model_copy(deep=True)
     ref = rx.Refinement(st, inst, history=False)
@@ -502,8 +524,27 @@ def _fit_once(phases, profile, wl, data, bg, opts, size_on, strain_on, cell_tol,
         + (["instrument.zero_shift"] if opts.get("zero") == "fit" else [])
     if extra:
         stages.append(rx.Stage(name="broadening", turn_on=base + cell + extra))
-    r = ref.fit(data, mode="lebail", plan=rx.RefinementPlan(stages=stages), telemetry=False)
+    if rietveld:
+        struct = (["phases.*.atoms.*.biso"] if opts.get("biso") == "fit" else [])             + (["phases.*.texture.*"] if opts.get("texture", "none") != "none" else [])
+        if struct:
+            stages.append(rx.Stage(name="structure", turn_on=base + cell + extra + struct))
+    r = ref.fit(data, mode="rietveld" if rietveld else "lebail", plan=rx.RefinementPlan(stages=stages),
+                telemetry=False)
     return ref, r
+
+
+@contextlib.contextmanager
+def _reflection_margin(q_hi, wl, q_margin):
+    """Generate reflections only up to `q_margin` Å⁻¹ beyond q_hi, the end of the fitted range
+    (None: rietx's own 0.5° 2θ). rietx reads the module constant whenever it compiles a model."""
+    from rietx.model import forward as fw
+    old = fw.REFLECTION_MARGIN_DEG
+    if q_margin is not None:
+        fw.REFLECTION_MARGIN_DEG = max(float(q_to_tth(q_hi + q_margin, wl) - q_to_tth(q_hi, wl)), 1e-3)
+    try:
+        yield
+    finally:
+        fw.REFLECTION_MARGIN_DEG = old
 
 
 def _choices(v):
@@ -513,7 +554,24 @@ def _choices(v):
 def lebail(q, I, sigma, meta: dict, phases: Sequence[dict], profile: InstrumentProfile,
            q_range=None, median: int = 0, refine_size: bool = True, note: str = "",
            cell_tol: float = 0.02, min_size_nm: float = 2.0, options: Optional[dict] = None) -> FitOutput:
-    """Le Bail fit of one pattern with the instrument profile held fixed.
+    """Le Bail or Rietveld fit of one pattern (options["method"]); see _fit_pattern."""
+    require_rietx()
+    method = (options or {}).get("method", FIT_DEFAULTS["method"])
+    wl = scanio.wavelength_A(meta) or profile.wavelength_A
+    qv = np.asarray(q, float)
+    q_hi = float(np.nanmax(qv) if not q_range else min(q_range[1], np.nanmax(qv)))
+    with _reflection_margin(q_hi, wl, LEBAIL_MARGIN_Q if method == "lebail" else None):
+        return _fit_pattern(q, I, sigma, meta, phases, profile, q_range, median, refine_size, note,
+                            cell_tol, min_size_nm, options)
+
+
+def _fit_pattern(q, I, sigma, meta: dict, phases: Sequence[dict], profile: InstrumentProfile,
+                 q_range=None, median: int = 0, refine_size: bool = True, note: str = "",
+                 cell_tol: float = 0.02, min_size_nm: float = 2.0, options: Optional[dict] = None) -> FitOutput:
+    """Fit of one pattern with the instrument profile held fixed.
+
+    Le Bail: each reflection's intensity is free (cells and widths; no phase amounts).
+    Rietveld: intensities from the structure (adds weight fractions; B factors, texture by option).
 
     Per phase: Le Bail intensities, cell, and (by `options`) the Lorentzian size and strain
     broadening on top of the instrument; optionally the zero shift. With "auto" terms every
@@ -573,6 +631,7 @@ def lebail(q, I, sigma, meta: dict, phases: Sequence[dict], profile: InstrumentP
     ref, r = chosen["ref"], chosen["r"]
     out = _output(ref, r, wl, t0)
     out.profile_note = note
+    out.method = opts.get("method", "lebail")
     _enrich(out, ref, r, wl, phases, opts, chosen, cell_tol, min_size_nm, lor_max)
     out.background_note = bg_note
     out.candidates = [dict(size=x["size"], strain=x["strain"], error=x.get("error"),
@@ -672,6 +731,9 @@ def _enrich(out, ref, r, wl, phases, opts, chosen, cell_tol, min_size_nm, lor_ma
                 flags.append(f"cell {k} at the ±{cell_tol:.0%} bound")
         if chosen["size"] and lor[0] >= 0.98 * lor_max:
             flags.append(f"size at the {min_size_nm:g} nm floor (peaks as broad as allowed)")
+        lst = out.params.get(pre + "lor_strain", (0.0, None))[0]
+        if chosen["strain"] and lst >= 0.98 * STRAIN_MAX * 360.0 / np.pi:
+            flags.append(f"strain at the {100 * STRAIN_MAX:g} % bound (a broad hump, not this phase's peaks)")
         sup = support[i] if i < len(support) else None
         if sup is not None and sup < SIGNIF:
             flags.append(f"phase not seen (support {sup:.1f} σ < {SIGNIF:g})")
@@ -689,6 +751,28 @@ def _enrich(out, ref, r, wl, phases, opts, chosen, cell_tol, min_size_nm, lor_ma
             support=None if sup is None else float(sup),
             a_start=e["cell"][0], flags=flags, reliable=not flags,
             color=e.get("color", ""))
+        if out.method == "rietveld":
+            d = out.phases[e["name"]]
+            d["biso"] = [out.params[k] for k in sorted(out.params) if k.startswith(pre + "atoms.") and k.endswith(".biso")]
+            d["texture"] = {k[len(pre) + 8:]: out.params[k] for k in sorted(out.params) if k.startswith(pre + "texture.")}
+    # Rietveld: weight fractions of the modelled crystalline phases (Hill & Howard, Z·M·V)
+    if out.method == "rietveld" and getattr(r, "qpa", None) is not None:
+        for row in r.qpa.phases or []:
+            esd = getattr(row, "weight_fraction_stderr", None)
+            out.fractions[row.name] = (float(row.weight_fraction), None if esd is None else float(esd))
+            if row.name in out.phases:
+                out.phases[row.name]["wf"] = out.fractions[row.name]
+    # the background at the two ends of the range against the local floor of the data
+    n = len(out.q)
+    if n > 40:
+        k = max(5, n // 40)
+        for side, sl, i in (("low", slice(0, 4 * k), 0), ("high", slice(n - 4 * k, n), n - 1)):
+            floor = float(np.nanpercentile(out.y_obs[sl], 5))
+            if floor > 0:
+                bg_end = float(np.nanmean(out.y_bg[sl][:k] if side == "low" else out.y_bg[sl][-k:]))
+                calc_end = float(out.y_calc[i]) or 1.0
+                out.edges.append(dict(side=side, q=float(out.q[i]), ratio=bg_end / floor,
+                                      phase_share=float((out.y_calc[i] - out.y_bg[i]) / calc_end)))
 
 
 def assess(out: FitOutput) -> List[Tuple[str, str]]:
@@ -720,8 +804,10 @@ def assess(out: FitOutput) -> List[Tuple[str, str]]:
     ghost = sorted([u for u in out.unmatched_calc if u.get("rel", 1) >= UNMATCHED_REL], key=lambda u: -u["rel"])
     if ghost:
         qs = ", ".join(f"{u['q']:.3f}" for u in ghost[:8])
+        why = ("Le Bail intensities there should go to zero" if out.method != "rietveld" else
+               "or its structure, B factors or texture do not fit the intensities")
         c.append(("warn", f"{len(ghost)} calculated peak(s) not seen in the data (q = {qs} Å⁻¹): a phase that is "
-                          "not there, or its cell is wrong; Le Bail intensities there should go to zero."))
+                          f"not there, or its cell is wrong; {why}."))
     if weak_n:
         c.append(("info", f"{weak_n} smaller unexplained bump(s) (< {100 * UNMATCHED_REL:g} % of the strongest "
                           "peak): marked in the Fit view."))
@@ -760,6 +846,25 @@ def assess(out: FitOutput) -> List[Tuple[str, str]]:
         c.append(("info", f"Model choice: {out.choice}. ΔBIC (effective points) per model in the table."))
     if not [x for x in c if x[0] in ("bad", "warn")]:
         c.append(("ok", "No automatic check failed. Confirm visually."))
+    for ed in out.edges:
+        if ed["ratio"] < EDGE_FLOOR:
+            c.append(("warn", f"At the {ed['side']} end of the range (q {ed['q']:.2f}) the background drops to "
+                              f"{100 * ed['ratio']:.0f} % of the data floor and the phases take "
+                              f"{100 * max(ed['phase_share'], 0):.0f} % there: background and peak tails trade at the "
+                              "edge. End the range between peaks, use fewer background terms, or fix the size."))
+    if out.method == "rietveld":
+        for n_, d in out.phases.items():
+            for v, e in d.get("biso") or []:
+                if v < 0 or v > 5:
+                    c.append(("warn", f"{n_}: B = {v:.2f} Å² is unphysical (expected 0–5): it absorbs absorption, "
+                                      "texture or a wrong structure; fix B."))
+                    break
+        if out.fractions:
+            fr = ", ".join(f"{n_} {100 * v:.1f}" + (f" ± {100 * e:.1f}" if e else "") + " %"
+                           for n_, (v, e) in out.fractions.items())
+            c.append(("info", f"Weight fractions {fr}: of the modelled crystalline phases only (amorphous and "
+                              "unmodelled phases not counted); texture and microabsorption bias them."))
+    c = [x for x in c if not x[1].startswith("Model choice")] + [x for x in c if x[1].startswith("Model choice")]
     return c
 
 
@@ -837,7 +942,8 @@ def run_job(job: dict) -> dict:
                     stats=_jsonable(out.stats), summary=out.summary, regions=out.regions, unmatched=out.unmatched, unmatched_calc=out.unmatched_calc,
                     diag_rows=out.diag_rows, candidates=_jsonable(out.candidates), choice=out.choice,
                     checks=[list(c) for c in out.checks], background_note=out.background_note,
-                    rietx_verdict=out.rietx_verdict, suggestions=out.suggestions,
+                    rietx_verdict=out.rietx_verdict, suggestions=out.suggestions, method=out.method,
+                    fractions={k: list(v) for k, v in out.fractions.items()}, edges=out.edges,
                     options=dict(FIT_DEFAULTS, **(job.get("options") or {})),
                     sigma=_arr(np.interp(out.q, np.asarray(job["q"], float),
                                          np.asarray(sig, float))) if sig is not None else None)
@@ -910,6 +1016,11 @@ def main(argv=None):
     for k in ("cell", "size", "strain", "zero"):
         lb.add_argument(f"--{k}", default=None, choices=["fit", "fix", "auto"], help=f"{k}: fit, fix or auto")
     lb.add_argument("--bg", default=None, help="background: auto or the number of Chebyshev terms")
+    lb.add_argument("--method", choices=("lebail", "rietveld"), default=None,
+                    help="lebail (free intensities: cells, widths) or rietveld (structure: also weight fractions)")
+    lb.add_argument("--biso", choices=("fix", "fit"), default=None, help="Rietveld: B factors")
+    lb.add_argument("--texture", choices=("none", "sh4", "sh6"), default=None,
+                    help="Rietveld: spherical-harmonics texture (order 4 or 6, at least the lowest the phase allows)")
     lb.add_argument("--profiles", default=DEFAULT_PROFILE_DIR)
     lb.add_argument("--plot", default=None, help="save a PNG of the fit")
     sub.add_parser("job", help="(used by the viewer) read one JSON job on stdin, print the JSON result")
@@ -957,12 +1068,20 @@ def main(argv=None):
         print("instrument:", why)
         ents = phase_entries([s.strip() for s in a.phases.split(",") if s.strip()])
         qr = tuple(float(v) for v in a.q.split(",")) if a.q else None
-        opts = {k: getattr(a, k) for k in ("cell", "size", "strain", "zero") if getattr(a, k)}
+        opts = {k: getattr(a, k) for k in ("cell", "size", "strain", "zero", "method", "biso", "texture")
+                if getattr(a, k)}
         if a.bg:
             opts.update(bg="auto") if a.bg == "auto" else opts.update(bg="n", bg_terms=int(a.bg))
         out = lebail(sc.q, sc.I[a.frame], sc.sigma[a.frame], meta, ents, pr, qr, a.median, not a.no_size, why,
                      options=opts)
-        print(f"{sc.key} frame {a.frame}: {out.status}, Rwp {out.rwp:.4f}, {out.seconds:.1f} s")
+        print(f"{sc.key} frame {a.frame}: {out.method}, {out.status}, Rwp {out.rwp:.4f}, {out.seconds:.1f} s")
+        for n, (v, e) in out.fractions.items():
+            print(f"  weight fraction {n}: {100 * v:.2f}" + (f" ± {100 * e:.2f}" if e else "") + " %")
+        for n, d in out.phases.items():
+            if d.get("biso"):
+                print(f"  {n} B: " + ", ".join(f"{v:.3f}±{(e or 0):.3f}" for v, e in d["biso"])
+                      + ("   texture " + ", ".join(f"{k} {v:+.3f}" for k, (v, e) in d["texture"].items())
+                         if d.get("texture") else ""))
         for n, d in out.phases.items():
             cell = "  ".join(f"{k} {v[0]:.5f}±{(v[1] or 0):.5f}" for k, v in (("a", d["a"]), ("c", d["c"])) if v)
             size = f"size ≈ {d['size_nm']:.1f} nm" if d["size_nm"] else "size: not refined / not resolved"

@@ -344,7 +344,8 @@ The choice and the reason are always reported with a fit. Changes within an expe
 by adding a new calibration: it takes over for every later pattern with the same configuration.
 
 **R5 — Le Bail fit** (`lebail SCAN --frame N --phases Pt,Ir [--q qmin,qmax] [--median n]
-[--cell fit|fix] [--size auto|fit|fix] [--strain auto|fit|fix] [--zero fix|fit] [--bg auto|N]`).
+[--cell fit|fix] [--size auto|fit|fix] [--strain auto|fit|fix] [--zero fix|fit] [--bg auto|N]
+[--method lebail|rietveld] [--biso fix|fit] [--texture none|sh4|sh6]`).
 This is a **Le Bail** fit, not Rietveld: each reflection's intensity is free, so it gives positions
 (cells) and widths (size, strain) but no phase fractions. The instrument profile is held (calibration,
 R3). Stages: scale + background → + cells → + broadening (size, strain, zero as chosen). Options
@@ -359,6 +360,17 @@ the model without it is not clearly worse (ΔBIC < 10), otherwise kept and flagg
 Reported per phase: a, c (± esd), size (nm) and strain (%) with esd and significance (σ), and the
 phase's support (σ); plus Rwp, Rexp, GoF, Durbin–Watson, esd inflation, background terms, zero.
 A sample not at the calibrant position shows up as a lattice-parameter offset unless zero is fitted.
+Microstrain is bounded at 2 % (Δd/d); a phase ending there is flagged (a broad hump, not its peaks).
+Le Bail generates reflections only up to 0.05 Å⁻¹ beyond the fitted range (rietx's own margin, 0.5°
+2θ, is ≈ 0.5 Å⁻¹ at 120 keV: reflections with only a tail in the range got free intensities and traded
+with the background at the range end, which then dived).
+
+**R5b — Rietveld** (`method = rietveld`): the same stages with intensities from the structures in
+`phases.json` (atoms, occupancies, B); then, as chosen, B per atom (fix/fit) and spherical-harmonics
+texture per phase (order 4 or 6, at least the lowest the Laue class allows) in a last "structure"
+stage. rietx's reflection margin is kept (tail intensities are fixed by the structure). Reported in
+addition: weight fractions with esd (Hill & Howard, Z·M·V; of the modelled crystalline phases only),
+B per atom, texture coefficients. Checks add: B < 0 or > 5 Å² (unphysical); the weight-fraction caveat.
 
 **R5a — Quality checks** (`checks`, from the IrOx analysis contract and journal). A fit is judged by
 looking at it first; statistics are reported, never used alone. Levels ✔ ok / ⚠ warn / ✖ bad / ℹ info:
@@ -370,7 +382,9 @@ component missing), else ⚠ Durbin–Watson < 1 overall (esds inflated for it);
 −3σ (it trades with the phase intensities); ✖/⚠ per-phase flags (cell at the ±2 % bound, size at the
 2 nm floor, phase support < 3σ); ⚠ size or strain refined but < 3 esd ("not determined; fix it");
 ⚠ phase–background correlation; rietx's own warnings (cell runaway, unusually small size, floor hit)
-and errors; ℹ how the model was chosen. The verdict is the worst level.
+and errors; ⚠ background at a range end below 70 % of the local data floor (5th percentile of the last
+10 % of points: background and peak tails trade at the edge); ℹ how the model was chosen (last). The
+verdict is the worst level.
 
 **R6 — Guard rails for unattended fits.** Cells are bounded to ±2 % of the starting values
 (`phases.json`) and size to ≥ 2 nm. A phase ending on a bound is reported **UNRELIABLE** with the
@@ -417,23 +431,25 @@ subtraction, divided by the same normalization as the pattern (median, peak heig
 result names the frames averaged. Which pattern is fitted: the frame shown, averaged over the
 frame-bar window, cut to the q range, median-filtered; nothing else is selected automatically.
 
-**R12 — Fit options (GUI).** *Fit options* in the Le Bail section: Cell (fit/fix), Size and Microstrain
+**R12 — Fit options (GUI).** *Fit options* in the fit section: Method (Le Bail / Rietveld; *Fit frame* names it), B factors and
+Texture (Rietveld only, disabled for Le Bail), Cell (fit/fix), Size and Microstrain
 (auto/fit/fix), Zero shift (fix/fit), Background (auto / set + number of terms, *seed*); passed to the
 job as `options`, remembered (`ref_options`; a 0.13 "size off" setting becomes Size = fix). The result
 line counts problems and warnings and is coloured by the verdict; the result text adds the strain
-column, the checks with ✔ ⚠ ✖, the model choice and the background used.
+and wt % columns, the checks with ✔ ⚠ ✖, the model choice and the background used.
 
 **R13 — Fit view (GUI).** *Fit view…* (and, with *open after a fit*, after every fit) opens a window
 with: observed points, calculated (red), background (green), each phase's own curve filled from the
 background in its phase colour, a row of reflection ticks per phase with hkl labels on reflections
 reaching ≥ 4 % of the strongest peak (≤ 12 per phase), ▼ observed peaks no reflection explains,
 ○ calculated peaks not in the data, shaded regions carrying ≥ 5 % of χ², the difference curve with
-±3σ, a box with Rwp, GoF, DW and per phase a, c, size D and strain ε. Beside it: the verdict, the
+±3σ, a box with Rwp, GoF, DW and per phase a, c, size D, strain ε and (Rietveld) wt %. The method is
+named in the title and the report; the phase table adds wt %, B and texture coefficients. Beside it: the verdict, the
 checks, per-phase values with esd and σ, the models compared (Rwp, ΔBIC), model choice, background,
 options, statistics, rietx's suggestions and its text reading. Toggles: phases filled, hkl labels,
 misfit marks, √ intensity; remembered with the window geometry.
 
-Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xraylib); "Fit scan"
+Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); "Fit scan"
 (sequential, warm-started, with per-phase traces vs frame next to the heatmap).
 
 ## 7. Acceptance checks

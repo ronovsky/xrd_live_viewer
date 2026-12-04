@@ -27,6 +27,15 @@ JOB_TIMEOUT_S = 300
 FWHM_AT_Q = (2.0, 5.0, 10.0)
 # fit options: (key, label, choices, tooltip)
 OPTION_ROWS = (
+    ("method", "Method", ("Le Bail", "Rietveld"),
+     "Le Bail: every reflection's intensity is free: cells, size, strain; no phase amounts.\n"
+     "Rietveld: intensities from the crystal structure (phases.json atoms): also weight fractions; "
+     "B factors and texture as chosen. Needs the right structures and a good intensity model."),
+    ("biso", "B factors", ("fix", "fit"), "Rietveld only. fix: B from phases.json; fit: refined per atom "
+                                          "(often correlated with texture and the background; B < 0 is flagged)"),
+    ("texture", "Texture", ("none", "sh4", "sh6"),
+     "Rietveld only. Spherical-harmonics preferred orientation of order 4 or 6 (at least the lowest order the "
+     "phase's Laue class allows)"),
     ("cell", "Cell", ("fit", "fix"), "fit: lattice parameters refined (within ±2 % of the reference); "
                                      "fix: kept at the reference values"),
     ("size", "Size", ("auto", "fit", "fix"),
@@ -132,6 +141,7 @@ class RefinePanel(QtWidgets.QWidget):
         ol = QtWidgets.QGridLayout(self.opt_box)
         ol.setContentsMargins(6, 4, 6, 4)
         self.opt = {}
+        self.opt_labels = {}
         for i, (k, lab, choices, tip) in enumerate(OPTION_ROWS):
             cb = QtWidgets.QComboBox()
             cb.addItems(list(choices))
@@ -141,6 +151,8 @@ class RefinePanel(QtWidgets.QWidget):
             ol.addWidget(lb, i // 2, 2 * (i % 2))
             ol.addWidget(cb, i // 2, 2 * (i % 2) + 1)
             self.opt[k] = cb
+            self.opt_labels[k] = lb
+        self.opt["method"].currentIndexChanged.connect(lambda *_: self._method_enable())
         r = (len(OPTION_ROWS) + 1) // 2
         self.cmb_bg = QtWidgets.QComboBox()
         self.cmb_bg.addItems(["auto", "set"])
@@ -190,7 +202,7 @@ class RefinePanel(QtWidgets.QWidget):
         gl.addWidget(self.lbl_job, 7, 0, 1, 4)
         gl.addWidget(self.txt_fit, 8, 0, 1, 4)
         gl.setRowStretch(8, 1)
-        self.stack.add(Section("Le Bail fit of the current frame", g, grow=True, name="lebail"), 1)
+        self.stack.add(Section("Fit of the current frame (Le Bail / Rietveld)", g, grow=True, name="lebail"), 1)
         pl.addWidget(self.stack, 1)
 
         # overlay curves in the pattern
@@ -273,6 +285,7 @@ class RefinePanel(QtWidgets.QWidget):
     def options(self) -> dict:
         """Fit options for the job (refine.FIT_DEFAULTS keys)."""
         o = {k: cb.currentText() for k, cb in self.opt.items()}
+        o["method"] = "rietveld" if o["method"] == "Rietveld" else "lebail"
         o["bg"] = self.cmb_bg.currentText() if self.cmb_bg.currentText() == "auto" else "n"
         o["bg_terms"] = self.spin_bg.value()
         o["seed_bg"] = self.chk_seed.isChecked()
@@ -281,12 +294,21 @@ class RefinePanel(QtWidgets.QWidget):
     def set_options(self, opts: dict):
         o = dict(refine.FIT_DEFAULTS, **(opts or {}))
         for k, cb in self.opt.items():
-            i = cb.findText(str(o.get(k)))
+            v = {"lebail": "Le Bail", "rietveld": "Rietveld"}.get(o.get(k), o.get(k)) if k == "method" else o.get(k)
+            i = cb.findText(str(v))
             cb.setCurrentIndex(max(i, 0))
+        self._method_enable()
         self.cmb_bg.setCurrentText("auto" if o.get("bg", "auto") == "auto" else "set")
         self.spin_bg.setValue(int(o.get("bg_terms", 8)))
         self.chk_seed.setChecked(bool(o.get("seed_bg", True)))
         self._bg_enable()
+
+    def _method_enable(self):
+        riet = self.opt["method"].currentText() == "Rietveld"
+        for k in ("biso", "texture"):
+            self.opt[k].setEnabled(riet)
+            self.opt_labels[k].setEnabled(riet)
+        self.btn_fit.setText("Fit frame (Rietveld)" if riet else "Fit frame (Le Bail)")
 
     def _bg_enable(self):
         self.spin_bg.setEnabled(self.cmb_bg.currentText() != "auto")
@@ -628,10 +650,11 @@ class RefinePanel(QtWidgets.QWidget):
             self.fit = res
             nb = sum(1 for c in res.get("checks") or [] if c[0] == "bad")
             nw = sum(1 for c in res.get("checks") or [] if c[0] == "warn")
-            self.lbl_job.setText(f"Fitted frame {res['frame']}: Rwp {res['rwp']:.4f} ({dt:.1f} s)"
+            meth = "Rietveld" if res.get("method") == "rietveld" else "Le Bail"
+            self.lbl_job.setText(f"{meth} fit of frame {res['frame']}: Rwp {res['rwp']:.4f} ({dt:.1f} s)"
                                  + (f" — {nb} problem(s)" if nb else "") + (f", {nw} warning(s)" if nw else "")
                                  + ("" if nb or nw else " — no problem found"))
-            interlog.action("le bail fit", res.get("key", ""), f"frame {res.get('frame')}", res.get("status", ""),
+            interlog.action(f"{meth.lower()} fit", res.get("key", ""), f"frame {res.get('frame')}", res.get("status", ""),
                             f"Rwp {res['rwp']:.4f}", f"profile {res.get('profile_name', '')}",
                             "; ".join(f"{n}: " + ", ".join(f"{k}={v}" for k, v in d.items()
                                                            if isinstance(v, (int, float, str)))
@@ -652,12 +675,13 @@ class RefinePanel(QtWidgets.QWidget):
         rows = [f"<b>{e(r['key'])}</b> frame {r['frame']} (#{r['frame_idx']:04d}){avg}, "
                 f"q {r['q_range'][0]:g}–{r['q_range'][1]:g} Å⁻¹"
                 + (f", median {r['median']}" if r['median'] else ""),
-                f"{e(r['status'])}, Rwp {r['rwp']:.4f}, {r['seconds']:.1f} s",
+                f"{'Rietveld' if r.get('method') == 'rietveld' else 'Le Bail'}: {e(r['status'])}, "
+                f"Rwp {r['rwp']:.4f}, {r['seconds']:.1f} s",
                 f"instrument: {e(r['profile_name'])}"
                 + (f" <span style='color:#c00'>⚠ {e('; '.join(r['mismatch']))}</span>" if r.get("mismatch") else "")]
         rows.append("<table cellspacing=0 cellpadding=2>"
                     "<tr><th align=left>phase</th><th align=left>a (Å)</th><th align=left>c (Å)</th>"
-                    "<th align=left>size</th><th align=left>strain</th></tr>")
+                    "<th align=left>size</th><th align=left>strain</th><th align=left>wt %</th></tr>")
         for n, d in r["phases"].items():
             def cell(v):
                 if not v or v[0] is None:
@@ -666,11 +690,13 @@ class RefinePanel(QtWidgets.QWidget):
             c = cell(d.get("c")) if d.get("c") and d.get("a") and abs(d["c"][0] - d["a"][0]) > 1e-9 else ""
             size = f"{d['size_nm']:.1f} nm" if d.get("size_nm") else "—"
             strain = f"{d['strain_pct']:.3f} %" if d.get("strain_pct") is not None else "—"
+            wf = d.get("wf")
+            wft = (f"{100 * wf[0]:.1f}" + (f"±{100 * wf[1]:.1f}" if wf[1] else "")) if wf else "—"
             col = "#c00" if not d.get("reliable", True) else "#000"
             rows.append(f"<tr style='color:{col}'><td>{e(n)}</td><td>{cell(d.get('a'))}</td><td>{c}</td>"
-                        f"<td>{size}</td><td>{strain}</td></tr>")
+                        f"<td>{size}</td><td>{strain}</td><td>{wft}</td></tr>")
             if d.get("flags"):
-                rows.append(f"<tr style='color:#c00'><td></td><td colspan=4>UNRELIABLE: {e('; '.join(d['flags']))}</td></tr>")
+                rows.append(f"<tr style='color:#c00'><td></td><td colspan=5>UNRELIABLE: {e('; '.join(d['flags']))}</td></tr>")
         rows.append("</table>")
         icons = {"ok": ("✔", "#11772d"), "warn": ("⚠", "#b36b00"), "bad": ("✖", "#c00")}
         checks = [f"<span style='color:{icons[lv][1]}'>{icons[lv][0]} {e(t)}</span>"

@@ -132,6 +132,20 @@ def main():
     check(len(f_.get("candidates") or []) == 1 and (f_.get("stats") or {}).get("bg_terms") == 6
           and all(d.get("size_nm") is None and d.get("strain_pct") is None for d in f_.get("phases", {}).values()),
           f"options used: {f_.get('background_note')}, {f_.get('choice')}")
+    check(not rp.opt["biso"].isEnabled() and not rp.opt["texture"].isEnabled(), "B / texture off for Le Bail")
+    # Rietveld: intensities from the structures → weight fractions
+    rp.set_options(dict(method="rietveld", size="fix", strain="fix", texture="sh4"))
+    check(rp.opt["texture"].isEnabled() and "Rietveld" in rp.btn_fit.text(), "Rietveld chosen: B / texture on")
+    rp.fit_frame()
+    check(wait(lambda: rp.proc is None, 300, app), "Rietveld fit finished")
+    f_ = rp.fit or {}
+    wf = f_.get("fractions") or {}
+    check(f_.get("method") == "rietveld" and set(wf) == {"Pt", "Ir"} and abs(sum(v[0] for v in wf.values()) - 1) < 1e-6,
+          "weight fractions: " + ", ".join(f"{n} {100 * v[0]:.1f} %" for n, v in wf.items()))
+    check(all(d.get("texture") for d in f_.get("phases", {}).values()), "texture refined per phase")
+    check("wt %" in rp.txt_fit.toPlainText() and "Rietveld" in rp.fitview.txt.toPlainText()
+          and "Rietveld" in fv.windowTitle(), "Rietveld shown in the result and the Fit view")
+    rp.set_options(dict(size="fix", strain="fix", bg="n", bg_terms=6))
     rp.save_settings()
     check(json.loads(settings.value("ref_options"))["bg_terms"] == 6, "options remembered")
     rp.set_options({})

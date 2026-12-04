@@ -39,7 +39,7 @@ class FitView(QtWidgets.QWidget):
         super().__init__(win, Qt.Window)
         self.win = win
         self.res: Optional[dict] = None
-        self.setWindowTitle("Le Bail fit — view")
+        self.setWindowTitle("Fit view (Le Bail / Rietveld)")
         s = win.settings
         geo = s.value("fitview_geom")
         if geo is not None:
@@ -145,7 +145,9 @@ class FitView(QtWidgets.QWidget):
         if r is None:
             return
         avg = f", frames {r['lo']}–{r['hi']}" if r.get("hi", 0) > r.get("lo", 0) else ""
-        self.lbl_title.setText(f"{r.get('key', '')} frame {r.get('frame', '')}{avg}: Le Bail "
+        meth = "Rietveld" if r.get("method") == "rietveld" else "Le Bail"
+        self.setWindowTitle(f"{meth} fit — view")
+        self.lbl_title.setText(f"{r.get('key', '')} frame {r.get('frame', '')}{avg}: {meth} "
                                f"{', '.join(r.get('phases', {}))}  —  Rwp {r['rwp']:.4f}")
         q = _arr(r["q"])
         obs, calc, bg = _arr(r["y_obs"]), _arr(r["y_calc"]), _arr(r["y_bg"])
@@ -251,6 +253,8 @@ class FitView(QtWidgets.QWidget):
                 extra.append(f"D {d['size_nm']:.1f} nm")
             if d.get("strain_pct") is not None:
                 extra.append(f"ε {d['strain_pct']:.2f} %")
+            if d.get("wf"):
+                extra.append(f"{100 * d['wf'][0]:.1f} wt %")
             lines.append(f"<span style='color:{cols.get(n, '#000')}'><b>{html.escape(n)}</b></span> {cell} Å"
                          + (" · " + " · ".join(extra) if extra else ""))
         box = pg.TextItem(html="<div style='background:rgba(255,255,255,210); padding:4px; font-size:9pt'>"
@@ -283,6 +287,11 @@ class FitView(QtWidgets.QWidget):
                    "warn": ("⚠ Usable with care: see the warnings", "#b36b00"),
                    "bad": ("✖ Not a good fit: see the problems", "#c00")}[worst]
         out.append(f"<h3 style='color:{verdict[1]}'>{verdict[0]}</h3>")
+        meth = r.get("method", "lebail")
+        out.append("<p><b>" + ("Rietveld</b>: intensities from the crystal structures (weight fractions)."
+                               if meth == "rietveld" else
+                               "Le Bail</b>: free intensity per reflection (cells and widths; no phase amounts).")
+                   + "</p>")
         out.append("<table cellspacing=0 cellpadding=2>")
         for lev, txt in checks:
             ic, col = ICON.get(lev, ("•", "#000"))
@@ -291,7 +300,8 @@ class FitView(QtWidgets.QWidget):
         # per-phase numbers with esd and significance
         out.append("<h4>Phases</h4><table cellspacing=0 cellpadding=2>"
                    "<tr><th align=left>phase</th><th align=left>a (Å)</th><th align=left>c (Å)</th>"
-                   "<th align=left>size (nm)</th><th align=left>strain (%)</th><th align=left>support</th></tr>")
+                   "<th align=left>size (nm)</th><th align=left>strain (%)</th><th align=left>wt %</th>"
+                   "<th align=left>B (Å²)</th><th align=left>support</th></tr>")
         for n, d in (r.get("phases") or {}).items():
             a, c = d.get("a") or [None, None], d.get("c") or [None, None]
             cs = _pm(c[0], c[1]) if (c[0] is not None and a[0] is not None and abs(c[0] - a[0]) > 1e-9) else ""
@@ -302,11 +312,17 @@ class FitView(QtWidgets.QWidget):
             if d.get("strain_z") is not None:
                 strain += f" ({d['strain_z']:.1f}σ)"
             sup = f"{d['support']:.0f}σ" if d.get("support") is not None else ""
+            wf = d.get("wf")
+            wft = _pm(100 * wf[0], 100 * wf[1] if wf[1] else None, "{:.1f}") if wf else "—"
+            bt = ", ".join(_pm(v, e_, "{:.2f}") for v, e_ in (d.get("biso") or [])) or "—"
             col = "#c00" if d.get("flags") else "#000"
             out.append(f"<tr style='color:{col}'><td><b>{e(n)}</b></td><td>{_pm(a[0], a[1])}</td><td>{cs}</td>"
-                       f"<td>{size}</td><td>{strain}</td><td>{sup}</td></tr>")
+                       f"<td>{size}</td><td>{strain}</td><td>{wft}</td><td>{bt}</td><td>{sup}</td></tr>")
+            if d.get("texture"):
+                out.append("<tr><td></td><td colspan=7><small>texture " + ", ".join(
+                    f"{e(k)} {_pm(v, e_, '{:+.3f}')}" for k, (v, e_) in d["texture"].items()) + "</small></td></tr>")
             for fl in d.get("flags") or []:
-                out.append(f"<tr style='color:#c00'><td></td><td colspan=5>{e(fl)}</td></tr>")
+                out.append(f"<tr style='color:#c00'><td></td><td colspan=7>{e(fl)}</td></tr>")
         out.append("</table>")
         # model comparison
         cands = r.get("candidates") or []
