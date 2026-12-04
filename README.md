@@ -86,6 +86,9 @@ The tab sits next to *Data & display*. The viewer runs rietx from `.venv-refine`
 | Fit a frame | Tick the phases (*= shown phases* copies the reference-line toggles), set the q range (*= view* takes the zoomed window), then *Fit frame*. The frame shown is fitted (averaged over the frame-bar window if set). Results in red are UNRELIABLE. The fit (red) and its background (green) are drawn over the pattern. |
 | Le Bail or Rietveld | *Method*: Le Bail (free peak intensities: cells, size, strain) or Rietveld (intensities from the crystal structures: also weight fractions; B factors and texture can be fitted). |
 | Fit options | Cell fit/fix; Size and Microstrain auto/fit/fix (*auto*: fitted with and without, kept only if > 3 esd or clearly needed by the BIC); Zero shift fix/fit; Background *auto* (rietx picks the number of Chebyshev terms) or a set number. |
+| Per-phase options | In the phase table: each phase's own Cell, Size, Strain, B, Texture; '=' follows the fit options. |
+| Fit whole scans | *Fit scans frame by frame*: *Fit this scan*, *Fit these scans* (e.g. `101-120`), or *fit every new scan automatically* (also refits a scan as it grows). Frames: empty = all, or e.g. `0-180:5`; *workers* fit frames in parallel. Every frame fit is saved in the results folder and read back at the next start. |
+| Trends | *Trends…*: amount (scale, intensity, wt %), a, c, size, strain and Rwp against the scan number. One point per scan: by default the frame with the most of the chosen phase; or the mean, the last frame, or every frame of one scan. Click a point to show that frame. |
 | Judge the fit | *Fit view…* (opens after each fit): observed, calculated, background and each phase filled, reflection ticks with hkl, ▼ peaks no phase explains, ○ calculated peaks not in the data, difference curve, and the checks (✔ ⚠ ✖) with the model comparison. Look at the fit first; the statistics are never enough alone. |
 
 ### Command line
@@ -135,6 +138,10 @@ git pull
 
 ```powershell
 .venv\Scripts\python tools\refine_gui_test.py "C:\path\to\scan.zip" "C:\path\to\CeO2.xye" 80
+```
+
+```powershell
+.venv\Scripts\python tools\scanfit_test.py "C:\path\to\scan.zip"
 ```
 
 `tools/simulate_live.py SCAN.zip OUT_DIR` writes frames into `OUT_DIR` one by one,

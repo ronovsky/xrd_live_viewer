@@ -487,14 +487,38 @@ def _background(data, wl, opts, tth_lim):
     return bg, f"{n} Chebyshev terms (set by hand)"
 
 
+PHASE_KEYS = ("cell", "size", "strain", "biso", "texture")
+
+
+def phase_options(opts: dict, name: str) -> dict:
+    """Options of one phase: the global ones, overridden by options["phase_opts"][name] ("=" = global)."""
+    own = {k: v for k, v in ((opts.get("phase_opts") or {}).get(name) or {}).items()
+           if k in PHASE_KEYS and v not in (None, "", "=")}
+    return {k: own.get(k, opts.get(k, FIT_DEFAULTS.get(k))) for k in PHASE_KEYS}
+
+
+def _refined_terms(phases, opts, size_on, strain_on) -> Dict[str, dict]:
+    """Per phase, whether size and strain are refined in this candidate: "fit" always, "fix" never,
+    "auto" as the candidate's switch (all "auto" phases together, so ≤ 4 candidates)."""
+    out = {}
+    for e in phases:
+        po = phase_options(opts, e["name"])
+        out[e["name"]] = dict(size=po["size"] == "fit" or (po["size"] == "auto" and size_on),
+                              strain=po["strain"] == "fit" or (po["strain"] == "auto" and strain_on))
+    return out
+
+
 def _fit_once(phases, profile, wl, data, bg, opts, size_on, strain_on, cell_tol, lor_max):
     rietveld = opts.get("method") == "rietveld"
     st = make_structure(phases)
-    if rietveld and opts.get("texture", "none") != "none":
+    pos = [phase_options(opts, e["name"]) for e in phases]
+    terms = _refined_terms(phases, opts, size_on, strain_on)
+    if rietveld:
         from rietx.params.vector import lowest_texture_order
-        for ph in st.phases:  # spherical harmonics at the lowest order the Laue class allows (≥ 4), or the chosen one
-            want = int(str(opts["texture"]).replace("sh", "") or 4)
-            ph.texture = rx.SphericalHarmonicTexture(order=max(want, lowest_texture_order(ph.space_group)))
+        for ph, po in zip(st.phases, pos):  # spherical harmonics, at least the lowest order the Laue class allows
+            if po["texture"] not in (None, "none"):
+                want = int(str(po["texture"]).replace("sh", "") or 4)
+                ph.texture = rx.SphericalHarmonicTexture(order=max(want, lowest_texture_order(ph.space_group)))
     # guard rails for unattended per-frame fits: a weak phase must not wander to another phase's
     # peaks or turn into a broad hump that soaks up the background (set before Refinement copies st)
     for ph in st.phases:
@@ -511,21 +535,21 @@ def _fit_once(phases, profile, wl, data, bg, opts, size_on, strain_on, cell_tol,
     hold = ["instrument.profile.*"]
     if opts.get("zero") != "fit":
         hold.append("instrument.zero_shift")
+    hold += [f"phases.{i}.cell.*" for i, po in enumerate(pos) if po["cell"] == "fix"]
     ref.hold(hold)
-    cell_on = opts.get("cell", "fit") != "fix"
-    if not cell_on:
-        ref.hold("phases.*.cell.*")
     base = ["phases.*.scale", "instrument.background.*"]
     stages = [rx.Stage(name="scale_bg", turn_on=base)]
-    cell = ["phases.*.cell.*"] if cell_on else []
-    if cell_on:
+    cell = [f"phases.{i}.cell.*" for i, po in enumerate(pos) if po["cell"] != "fix"]
+    if cell:
         stages.append(rx.Stage(name="cell", turn_on=base + cell))
-    extra = (["phases.*.lor_size"] if size_on else []) + (["phases.*.lor_strain"] if strain_on else []) \
+    extra = [f"phases.{i}.lor_size" for i, e in enumerate(phases) if terms[e["name"]]["size"]] \
+        + [f"phases.{i}.lor_strain" for i, e in enumerate(phases) if terms[e["name"]]["strain"]] \
         + (["instrument.zero_shift"] if opts.get("zero") == "fit" else [])
     if extra:
         stages.append(rx.Stage(name="broadening", turn_on=base + cell + extra))
     if rietveld:
-        struct = (["phases.*.atoms.*.biso"] if opts.get("biso") == "fit" else [])             + (["phases.*.texture.*"] if opts.get("texture", "none") != "none" else [])
+        struct = [f"phases.{i}.atoms.*.biso" for i, po in enumerate(pos) if po["biso"] == "fit"] \
+            + [f"phases.{i}.texture.*" for i, po in enumerate(pos) if po["texture"] not in (None, "none")]
         if struct:
             stages.append(rx.Stage(name="structure", turn_on=base + cell + extra + struct))
     r = ref.fit(data, mode="rietveld" if rietveld else "lebail", plan=rx.RefinementPlan(stages=stages),
@@ -590,8 +614,10 @@ def _fit_pattern(q, I, sigma, meta: dict, phases: Sequence[dict], profile: Instr
     bg, bg_note = _background(data, wl, opts, (float(tth.min()), float(tth.max())))
     t0 = time.time()
     runs = []
-    for size_on in _choices(opts["size"]):
-        for strain_on in _choices(opts["strain"]):
+    pos = {e["name"]: phase_options(opts, e["name"]) for e in phases}
+    auto = {k: [n for n, po in pos.items() if po[k] == "auto"] for k in ("size", "strain")}
+    for size_on in ([True, False] if auto["size"] else [False]):
+        for strain_on in ([True, False] if auto["strain"] else [False]):
             try:
                 ref, r = _fit_once(phases, profile, wl, data, bg, opts, size_on, strain_on, cell_tol, lor_max)
             except Exception as e:  # one failing candidate must not lose the others
@@ -602,24 +628,25 @@ def _fit_pattern(q, I, sigma, meta: dict, phases: Sequence[dict], profile: Instr
     if not ok_runs:
         raise RuntimeError("every fit failed: " + "; ".join(x["error"] for x in runs))
     f = max(float(x["r"].statistics.esd_inflation or 1.0) for x in ok_runs)
-    micro = {}
     for x in ok_runs:
         x["bic"] = _effective_bic(x["r"].statistics, f)
         x["micro"] = _micro(x["ref"], x["r"])
+        x["terms"] = _refined_terms(phases, opts, x["size"], x["strain"])
     best = min(x["bic"] for x in ok_runs)
     for x in ok_runs:
         x["dbic"] = x["bic"] - best
 
-    # choice: lowest BIC. An "auto" term that is not > 3 esd in some phase is dropped when the same
-    # model without it is not clearly worse (ΔBIC < DBIC_CLEAR); if the BIC clearly needs it, it is
-    # kept and flagged (the IrOx journal's "required by ΔBIC, < 3 esd")
+    # choice: lowest BIC. An "auto" term that is not > 3 esd in some of its "auto" phases is dropped when
+    # the same model without it is not clearly worse (ΔBIC < DBIC_CLEAR); if the BIC clearly needs it, it
+    # is kept and flagged (the IrOx journal's "required by ΔBIC, < 3 esd")
     def weak(x, kind):
-        return any(t["kind"] == kind and not t["significant"] for m in x["micro"].values() for t in m)
+        return any(t["kind"] == kind and not t["significant"]
+                   for n, m in x["micro"].items() if n in auto[kind] for t in m)
 
     chosen = min(ok_runs, key=lambda x: x["bic"])
     why = "lowest BIC"
     for kind in ("strain", "size"):
-        if opts[kind] == "auto" and chosen[kind] and weak(chosen, kind):
+        if auto[kind] and chosen[kind] and weak(chosen, kind):
             alt = [x for x in ok_runs if x[kind] is False
                    and all(x[k2] == chosen[k2] for k2 in ("size", "strain") if k2 != kind)]
             if alt and alt[0]["bic"] - chosen["bic"] < DBIC_CLEAR:
@@ -719,20 +746,24 @@ def _enrich(out, ref, r, wl, phases, opts, chosen, cell_tol, min_size_nm, lor_ma
                           where=str(getattr(d, "where", "") or ""), message=str(getattr(d, "message", "")).split("\n")[0])
                      for d in (r.diagnostics or [])]
     micro = chosen.get("micro") or {}
+    terms = chosen.get("terms") or {}
     for i, e in enumerate(phases):
         pre = f"phases.{i}."
+        po = phase_options(opts, e["name"])
+        tm = terms.get(e["name"], {})
+        s_on, e_on = bool(tm.get("size")), bool(tm.get("strain"))
         cell = {k: out.params.get(pre + f"cell.{k}") for k in ("a", "b", "c")}
         lor = out.params.get(pre + "lor_size", (0.0, None))
         flags = []
         for k in ("a", "c"):
             v = cell[k]
             start = e["cell"][0] if k == "a" or len(e["cell"]) == 1 else e["cell"][2]
-            if v and opts.get("cell") != "fix" and abs(v[0] / start - 1) > 0.98 * cell_tol:
+            if v and po["cell"] != "fix" and abs(v[0] / start - 1) > 0.98 * cell_tol:
                 flags.append(f"cell {k} at the ±{cell_tol:.0%} bound")
-        if chosen["size"] and lor[0] >= 0.98 * lor_max:
+        if s_on and lor[0] >= 0.98 * lor_max:
             flags.append(f"size at the {min_size_nm:g} nm floor (peaks as broad as allowed)")
         lst = out.params.get(pre + "lor_strain", (0.0, None))[0]
-        if chosen["strain"] and lst >= 0.98 * STRAIN_MAX * 360.0 / np.pi:
+        if e_on and lst >= 0.98 * STRAIN_MAX * 360.0 / np.pi:
             flags.append(f"strain at the {100 * STRAIN_MAX:g} % bound (a broad hump, not this phase's peaks)")
         sup = support[i] if i < len(support) else None
         if sup is not None and sup < SIGNIF:
@@ -742,19 +773,26 @@ def _enrich(out, ref, r, wl, phases, opts, chosen, cell_tol, min_size_nm, lor_ma
         strain = next((t for t in mrows if t["path"].endswith("lor_strain")), None)
         out.phases[e["name"]] = dict(
             a=cell["a"], b=cell["b"], c=cell["c"], lor_size=lor,
-            size_nm=(size or {}).get("value") if chosen["size"] else None,
-            size_esd=(size or {}).get("esd") if chosen["size"] else None,
-            size_z=(size or {}).get("z") if chosen["size"] else None,
-            strain_pct=(strain or {}).get("value") if chosen["strain"] else None,
-            strain_esd=(strain or {}).get("esd") if chosen["strain"] else None,
-            strain_z=(strain or {}).get("z") if chosen["strain"] else None,
+            size_nm=(size or {}).get("value") if s_on else None,
+            size_esd=(size or {}).get("esd") if s_on else None,
+            size_z=(size or {}).get("z") if s_on else None,
+            strain_pct=(strain or {}).get("value") if e_on else None,
+            strain_esd=(strain or {}).get("esd") if e_on else None,
+            strain_z=(strain or {}).get("z") if e_on else None,
             support=None if sup is None else float(sup),
             a_start=e["cell"][0], flags=flags, reliable=not flags,
-            color=e.get("color", ""))
+            color=e.get("color", ""), options=po, scale=out.params.get(pre + "scale"),
+            # integrated intensity of the phase's own curve (∫ dq above the background): the amount
+            # measure that exists in Le Bail too (there the scale is degenerate with the intensities)
+            area=(float(np.trapezoid(out.phase_curves[e["name"]], out.q)) if e["name"] in out.phase_curves
+                  else None))
         if out.method == "rietveld":
             d = out.phases[e["name"]]
             d["biso"] = [out.params[k] for k in sorted(out.params) if k.startswith(pre + "atoms.") and k.endswith(".biso")]
             d["texture"] = {k[len(pre) + 8:]: out.params[k] for k in sorted(out.params) if k.startswith(pre + "texture.")}
+    tot = sum(d["area"] for d in out.phases.values() if d.get("area"))
+    for d in out.phases.values():
+        d["area_frac"] = (d["area"] / tot) if (tot and d.get("area") is not None) else None
     # Rietveld: weight fractions of the modelled crystalline phases (Hill & Howard, Z·M·V)
     if out.method == "rietveld" and getattr(r, "qpa", None) is not None:
         for row in r.qpa.phases or []:
@@ -885,6 +923,185 @@ def _jsonable(x):
     return x
 
 
+# --------------------------------------------------------------------------- whole scans
+FRAME_TAG = "XRDLIVE_FRAME "     # one per-frame record per line, streamed by the "scan" / "collect" jobs
+RESULTS_SUFFIX = ".jsonl"
+DEFAULT_RESULTS_DIR = os.path.join(os.path.dirname(PKG_DIR), "refine_results")
+
+
+def setup_of(phases: Sequence[str], options: dict, q_range, median: int, profile_path: Optional[str]) -> dict:
+    """What a series of frame fits shares (results with different setups are never mixed)."""
+    o = dict(FIT_DEFAULTS, **(options or {}))
+    po = {n: {k: v for k, v in (o.get("phase_opts") or {}).get(n, {}).items() if v not in (None, "", "=")}
+          for n in phases}
+    o["phase_opts"] = {n: v for n, v in po.items() if v}
+    return dict(phases=list(phases), options=o, q_range=[float(q_range[0]), float(q_range[1])],
+                median=int(median or 0), profile=os.path.basename(profile_path) if profile_path else "auto")
+
+
+def setup_id(setup: dict) -> str:
+    import hashlib
+    return hashlib.sha1(json.dumps(setup, sort_keys=True).encode("utf-8")).hexdigest()[:10]
+
+
+def setup_label(setup: dict) -> str:
+    o = setup["options"]
+    meth = "Rietveld" if o.get("method") == "rietveld" else "Le Bail"
+    q0, q1 = setup["q_range"]
+    extra = []
+    for k in ("cell", "size", "strain"):
+        if o.get(k) != FIT_DEFAULTS[k]:
+            extra.append(f"{k} {o[k]}")
+    if o.get("bg") != "auto":
+        extra.append(f"bg {o.get('bg_terms')}")
+    if o.get("phase_opts"):
+        extra.append("per-phase options")
+    return f"{meth} {'+'.join(setup['phases'])}, q {q0:g}–{q1:g}" + (f" ({', '.join(extra)})" if extra else "")
+
+
+def source_to_dict(src) -> dict:
+    return dict(key=src.key, kind=src.kind, path=src.path, members=[list(m) for m in src.members],
+                signature=list(src.signature) if isinstance(src.signature, (list, tuple)) else [],
+                mtime=src.mtime, mask=src.mask)
+
+
+def source_from_dict(d: dict):
+    return scanio.ScanSource(key=d["key"], kind=d["kind"], path=d["path"],
+                             members=[(int(i), m) for i, m in d["members"]], signature=tuple(d.get("signature") or ()),
+                             mtime=float(d.get("mtime") or 0.0), mask=d.get("mask", ""))
+
+
+def frame_record(out: FitOutput, **ctx) -> dict:
+    """Compact per-frame result for trends (no curves)."""
+    keep = ("a", "c", "scale", "area", "area_frac", "wf", "size_nm", "size_esd", "strain_pct", "strain_esd",
+            "support", "flags")
+    phases = {}
+    for n, d in out.phases.items():
+        phases[n] = {k: (list(v) if isinstance(v, tuple) else v) for k, v in d.items() if k in keep}
+    lev = [c[0] for c in out.checks]
+    st = out.stats or {}
+    return dict(ok=True, status=out.status, rwp=out.rwp, gof=st.get("gof"), dw=st.get("dw"),
+                method=out.method, phases=_jsonable(phases), n_bad=lev.count("bad"), n_warn=lev.count("warn"),
+                problems=[t for lv, t in out.checks if lv == "bad"][:4], seconds=round(out.seconds, 2), **ctx)
+
+
+def _scan_task(args) -> dict:
+    """Fit one frame (runs in a worker process)."""
+    import warnings as _w
+    _w.simplefilter("ignore")
+    (q, I, sig, meta, ents, pr, note, why, setup, ctx) = args
+    try:
+        out = lebail(q, I, sig, meta, ents, pr, tuple(setup["q_range"]), setup["median"], True, note,
+                     options=setup["options"])
+        return frame_record(out, profile_name=pr.name, mismatch=why, **ctx)
+    except Exception as e:
+        return dict(ok=False, error=f"{type(e).__name__}: {e}", **ctx)
+
+
+def fit_scan(job: dict, emit) -> dict:
+    """Fit frames of one scan, each on its own (cold start, no chaining between frames).
+
+    job: source (source_to_dict), frames (slider positions; None = all), skip (positions done),
+    minus/plus (averaging window per frame), phases, phases_path, options, q_range, median,
+    profile_path or profile_dirs, setup + setup_id, results_dir, workers. Each record goes to
+    `emit` and is appended to <results_dir>/<scan>__<setup id>.jsonl.
+    """
+    require_rietx()
+    t0 = time.time()
+    src = source_from_dict(job["source"])
+    sc = scanio.load_scan(src)
+    nf = sc.n_frames
+    frames = list(range(nf)) if job.get("frames") is None else [p for p in job["frames"] if 0 <= p < nf]
+    skip = set(job.get("skip") or [])
+    frames = [p for p in frames if p not in skip]
+    ents = phase_entries(job["phases"], job.get("phases_path"))
+    setup, sid = job["setup"], job["setup_id"]
+    m_, p_ = int(job.get("minus") or 0), int(job.get("plus") or 0)
+    meta0 = {k: v for k, v in (sc.meta or {}).items() if isinstance(v, (str, int, float))}
+    tasks = []
+    for p in frames:
+        lo, hi = max(0, p - m_), min(nf - 1, p + p_)
+        with np.errstate(all="ignore"), _quiet():
+            I = np.nan_to_num(np.nanmean(np.asarray(sc.I[lo:hi + 1], float), axis=0), nan=0.0)
+            s2 = np.asarray(sc.sigma[lo:hi + 1], float) ** 2
+            sig = np.nan_to_num(np.sqrt(np.nansum(s2, axis=0)) / (hi - lo + 1), nan=0.0)
+        meta = dict(meta0)
+        if p < len(sc.masks) and sc.masks[p]:
+            meta["mask_file"] = sc.masks[p]
+        pr, note, why = profile_for(meta, src.mtime, job.get("profile_path"),
+                                    job.get("profile_dirs") or [DEFAULT_PROFILE_DIR])
+        ctx = dict(key=src.key, frame=p, frame_idx=int(sc.frame_idx[p]), lo=lo, hi=hi, n_frames=nf,
+                   setup_id=sid, time=time.time())
+        if pr is None:
+            emit(dict(ok=False, error=note, **ctx))
+            continue
+        tasks.append((np.asarray(sc.q, float), I, sig, meta, ents, pr, note, why, setup, ctx))
+    path = None
+    if job.get("results_dir"):
+        os.makedirs(job["results_dir"], exist_ok=True)
+        path = os.path.join(job["results_dir"], f"{src.key}__{sid}{RESULTS_SUFFIX}")
+        if not os.path.exists(path):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(json.dumps(dict(header=True, key=src.key, setup_id=sid, setup=setup,
+                                        label=setup_label(setup))) + "\n")
+    n_ok = n_fail = 0
+
+    def done(rec):
+        nonlocal n_ok, n_fail
+        rec.update(setup_id=sid)
+        n_ok += bool(rec.get("ok"))
+        n_fail += not rec.get("ok")
+        if path:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
+        emit(rec)
+
+    workers = max(1, min(int(job.get("workers") or 1), len(tasks)))
+    if workers == 1:
+        for t in tasks:
+            done(_scan_task(t))
+    else:
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            for fu in as_completed([ex.submit(_scan_task, t) for t in tasks]):
+                done(fu.result())
+    return dict(ok=True, kind="scan", key=src.key, n_frames=nf, fitted=n_ok, failed=n_fail,
+                skipped=len(skip), seconds=time.time() - t0, results=path or "", setup_id=sid)
+
+
+def collect_results(results_dir: str, emit) -> dict:
+    """Stream every saved frame record of a results folder (header lines carry the setups)."""
+    n = 0
+    setups = {}
+    if results_dir and os.path.isdir(results_dir):
+        for fn in sorted(os.listdir(results_dir)):
+            if not fn.endswith(RESULTS_SUFFIX):
+                continue
+            try:
+                with open(os.path.join(results_dir, fn), encoding="utf-8") as f:
+                    for line in f:
+                        try:
+                            rec = json.loads(line)
+                        except ValueError:
+                            continue  # a line cut by an interrupted write
+                        if rec.get("header"):
+                            setups[rec["setup_id"]] = dict(setup=rec.get("setup"), label=rec.get("label", ""))
+                            continue
+                        emit(rec)
+                        n += 1
+            except OSError:
+                continue
+    return dict(ok=True, kind="collect", n=n, setups=setups, results_dir=results_dir)
+
+
+@contextlib.contextmanager
+def _quiet():
+    import warnings as _w
+    with _w.catch_warnings():
+        _w.simplefilter("ignore", RuntimeWarning)
+        yield
+
+
 def profile_for(meta: dict, when: float, profile_path: Optional[str], dirs: Sequence[str]):
     """Profile for a pattern: the user's choice (flagged if it does not match the header) or the
     automatic rule R4. Returns (profile, note, mismatches)."""
@@ -905,6 +1122,11 @@ def run_job(job: dict) -> dict:
     automatic), profile_dirs, q_range, median, refine_size → fit curves and per-phase results.
     """
     kind = job.get("kind")
+    if kind in ("scan", "collect"):
+        def emit(rec):
+            sys.stdout.write(FRAME_TAG + json.dumps(_jsonable(rec)) + "\n")
+            sys.stdout.flush()
+        return fit_scan(job, emit) if kind == "scan" else collect_results(job.get("results_dir", ""), emit)
     if kind == "calibrate":
         ip, out = calibrate(job["path"], job.get("standard", "CeO2"), tuple(job.get("q_range") or (1.5, 12.0)),
                             job.get("out_dir") or DEFAULT_PROFILE_DIR, None, job.get("a"), job.get("valid_from"))

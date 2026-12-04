@@ -449,8 +449,42 @@ checks, per-phase values with esd and σ, the models compared (Rwp, ΔBIC), mode
 options, statistics, rietx's suggestions and its text reading. Toggles: phases filled, hkl labels,
 misfit marks, √ intensity; remembered with the window geometry.
 
-Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); "Fit scan"
-(sequential, warm-started, with per-phase traces vs frame next to the heatmap).
+**R14 — Per-phase options.** The phase list of the Refinement tab is a table: per refinable phase a
+tick (fit it) and its own Cell, Size, Strain, B and Texture (B, Texture: Rietveld only). '=' follows the
+*Fit options* (all phases); another value is used for that phase only (`options["phase_opts"]`,
+remembered as `ref_phase_opts`). *Auto* size / strain: all phases on auto are switched on and off
+together, so at most 4 models are compared; the 3-esd rule looks only at the auto phases. Every phase
+also reports `scale`, `area` (∫ its own curve dq above the background: an amount that exists in
+Le Bail, where the scale is degenerate with the intensities) and `area_frac` (share of Σ area).
+
+**R15 — Fitting whole scans.** Section *Fit scans frame by frame*: frames (empty = all, or `a-b:step`),
+averaging −/+ per frame, workers; *Fit this scan*, *Fit these scans* (scan numbers / names, empty = all),
+*fit every new scan automatically*, *Stop*, results folder (default `refine_results/` in the
+repository; one per experiment). A scan job (`job` kind "scan") goes to the engine with the scan's
+source (no file I/O in the GUI thread): the engine reads the scan, fits each frame on its own from a
+cold start (no chaining between frames), with the phases, options, q range, median and profile of the
+tab at the time the scan was queued (the *setup*), on `workers` processes, and streams one
+`XRDLIVE_FRAME {json}` record per frame (cells, size, strain, scale, area, wt %, Rwp, GoF, DW, counts of
+✖ / ⚠ checks, first problems). Records are appended to `<results>/<scan>__<setup id>.jsonl` (first
+line: the setup) and kept in memory by setup id; results of different setups are never mixed. Frames
+already fitted with a setup are skipped. Scans are fitted one at a time, in queue order; one
+calibration / single-frame fit can run beside it. With *automatic*, every new scan is queued; a scan
+still being measured is queued again whenever ≥ 5 new frames are in, or when it has not grown for 60 s.
+At start (and when the results folder changes) the engine reads the folder back (`job` kind "collect").
+
+**R16 — Trends window** (*Trends…*): refined parameters against the scan number, like the peak-fit
+window. Setup (newest first, with numbers of scans and frames), reference phase, amount measure
+(integrated intensity, intensity share, scale (Rietveld), weight fraction (Rietveld); default scale for
+Rietveld, integrated intensity for Le Bail), point per scan: **the frame with the most of the reference
+phase** (largest amount; default), the mean of the frames (± standard error), the last frame, or every
+frame of one scan (x = frame). Plots (each on/off): amount, a, c, size, microstrain, Rwp, with esd bars;
+the reference phase or all phases (at the chosen frame) in their phase colours. A fit with a ✖ check or
+a flag on the phase is hollow; *hide fits with problems* leaves them out (also from the frame choice).
+Table of the points; click a point or double-click a row to show that scan and frame. *Export* writes
+every frame of the setup (TSV with esd); *Forget* removes a setup from the window (files stay).
+
+Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-started sequential fits
+(rietx `refine_sequential`) as an alternative to cold per-frame fits; trend panel next to the heatmap.
 
 ## 7. Acceptance checks
 

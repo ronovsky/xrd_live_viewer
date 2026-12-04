@@ -4,6 +4,39 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-04 — v0.16.0: fit whole scans, trends vs scan number, per-phase options
+
+**Request.** Fit the whole scan frame by frame and every incoming scan from the Refinement tab; show
+the trends of scale, crystallite size, lattice parameter (and microstrain) against the scan number,
+like the peak-fit window, by default at the frame with the largest fraction of the chosen phase; fit
+options adjustable per phase.
+
+**Decisions.**
+* *Where the work runs.* A scan job goes to the rietx engine with the scan's source; the engine reads
+  the scan itself (no file I/O in the GUI thread, no 180-frame payload through stdin) and fits frames
+  on a process pool (`workers`, default min(4, cores/2)); records are streamed one per line, so the
+  trends grow while a scan is fitted. Each frame starts cold (IrOx rule: no chaining between patterns).
+* *Setups.* Everything that changes a result (method, phases, options incl. per-phase, q range,
+  median, chosen profile) is hashed into a setup id; series of different setups are never mixed and
+  frames done with a setup are skipped. Results are saved per scan and setup as JSON lines and read
+  back by the engine at start (one record per line, so an interrupted write costs one frame).
+* *Amount of a phase.* In Le Bail the phase scale is degenerate with the free intensities (held at 1),
+  so the "most of the phase" frame is chosen by the integrated intensity of the phase's own curve
+  (∫ dq above the background); in Rietveld by the scale (or wt %, intensity, selectable).
+* *Per-phase auto.* All phases on *auto* switch together (≤ 4 models), keeping the model comparison
+  cheap enough for per-frame use; per-phase "fit"/"fix" are exact.
+* *Growing scans* (automatic mode): refitted every ≥ 5 new frames or after 60 s without growth; only
+  the new frames are fitted.
+
+**Tests.** New `tools/scanfit_test.py` (scan 0181, Pt+Ir, frames 40–60:10, 2 workers): per-phase
+options passed and used (Ir cell held, Pt strain refined), 3 frames fitted in 5 s, saved file, rerun
+skips all, trend window one point per scan at the frame with most Pt (frame 60), frames-of-one-scan
+3 points, all phases, mean, automatic queue for a new scan, a new window reads the 3 saved fits back,
+per-phase options remembered: OK. layout_test updated for the third Refinement section. test_core 22
+passed; smoke, live, compare, fit, layout, log, yrange, refine_gui: OK.
+
+---
+
 ## 2026-12-04 — v0.15.0: Rietveld option; background diving at the range end fixed
 
 **Reports.** Photo of scan 05_electrolyzer_Pt_GDE 0055 frames 13–15, Pt, q 2–10: the background

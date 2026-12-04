@@ -108,19 +108,19 @@ def main():
     check(sec["display"].height() >= sec["display"].body.minimumSizeHint().height(),
           f"re-opened Display gets its height back ({sec['display'].height()} px)")
 
-    # --- Refinement tab: two sections
+    # --- Refinement tab: three sections
     w.dock_refine.raise_()
     settle(app)
     rs = w.refine_panel.stack
     rsec = {s.name: s for s in rs.sections}
-    check(list(rsec) == ["instrument", "lebail"], f"refinement sections {list(rsec)}")
+    check(list(rsec) == ["instrument", "lebail", "scans"], f"refinement sections {list(rsec)}")
     t0 = w.refine_panel.txt_fit.height()
     rsec["instrument"].btn.click()
     settle(app)
     check(rsec["instrument"].height() <= rsec["instrument"].header_height() + 1,
           "Instrument section collapses to its header")
     t1 = w.refine_panel.txt_fit.height()
-    check(t1 > t0 + 50, f"Le Bail result box takes the freed height ({t0} → {t1} px)")
+    check(t1 > t0 + 20, f"Le Bail result box takes the freed height ({t0} → {t1} px)")
     w.dock_controls.raise_()
     settle(app)
 

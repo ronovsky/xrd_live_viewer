@@ -830,6 +830,7 @@ class MainWindow(QtWidgets.QMainWindow):
             interlog.action("new scans", ", ".join(sorted(new_keys)))
         self.compare.sources_changed(srcs, set() if self._first_sources else new_keys)
         self.fitwin.sources_changed(srcs, set() if self._first_sources else new_keys)
+        self.refine_panel.sources_changed(srcs, set() if self._first_sources else new_keys)
         if order:
             newest = order[0].key
             if self.current_key is None or self.current_key not in srcs:

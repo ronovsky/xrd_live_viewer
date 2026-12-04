@@ -19,12 +19,17 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
 from . import interlog, refine, scanio
+from .compare import parse_frames, scan_filter
 from .fitview import FitView
+from .trendwin import ScanFitter, TrendWindow
 from .widgets import Section, SectionStack
 
 AUTO = "__auto__"
 JOB_TIMEOUT_S = 300
 FWHM_AT_Q = (2.0, 5.0, 10.0)
+PHASE_COLS = (("cell", "Cell", ("fit", "fix")), ("size", "Size", ("auto", "fit", "fix")),
+              ("strain", "Strain", ("auto", "fit", "fix")), ("biso", "B", ("fix", "fit")),
+              ("texture", "Texture", ("none", "sh4", "sh6")))
 # fit options: (key, label, choices, tooltip)
 OPTION_ROWS = (
     ("method", "Method", ("Le Bail", "Rietveld"),
@@ -125,10 +130,16 @@ class RefinePanel(QtWidgets.QWidget):
 
         g = QtWidgets.QWidget()
         gl = QtWidgets.QGridLayout(g)
-        self.phase_box = QtWidgets.QWidget()
-        self.phase_grid = QtWidgets.QGridLayout(self.phase_box)
-        self.phase_grid.setContentsMargins(0, 0, 0, 0)
+        self.phase_table = QtWidgets.QTableWidget(0, 1 + len(PHASE_COLS))
+        self.phase_table.setHorizontalHeaderLabels(["Phase"] + [c[1] for c in PHASE_COLS])
+        self.phase_table.verticalHeader().setVisible(False)
+        self.phase_table.verticalHeader().setDefaultSectionSize(24)
+        self.phase_table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+        self.phase_table.setToolTip("Tick the phases to fit. Per phase: '=' follows the fit options below "
+                                    "(all phases); any other value is used for that phase only.")
+        self.phase_box = self.phase_table
         self.fit_checks = {}
+        self.phase_combos = {}     # name -> {option: QComboBox}
         self.btn_shown = QtWidgets.QPushButton("= shown phases")
         self.btn_shown.setToolTip("Tick the phases that are shown as reference lines")
         self.spin_q0 = QtWidgets.QDoubleSpinBox(minimum=0.0, maximum=50, value=1.0, decimals=3, singleStep=0.1)
@@ -203,6 +214,56 @@ class RefinePanel(QtWidgets.QWidget):
         gl.addWidget(self.txt_fit, 8, 0, 1, 4)
         gl.setRowStretch(8, 1)
         self.stack.add(Section("Fit of the current frame (Le Bail / Rietveld)", g, grow=True, name="lebail"), 1)
+
+        g = QtWidgets.QWidget()
+        gl = QtWidgets.QGridLayout(g)
+        self.ed_sframes = QtWidgets.QLineEdit()
+        self.ed_sframes.setPlaceholderText("frames: empty = all, or e.g. 0-180:5")
+        self.ed_sframes.setToolTip("Frames of each scan to fit (slider positions; a-b:step). Empty = every frame. "
+                                   "Each frame is fitted on its own from a cold start (no chaining).")
+        self.spin_sm = QtWidgets.QSpinBox(minimum=0, maximum=200, prefix="avg −")
+        self.spin_sp = QtWidgets.QSpinBox(minimum=0, maximum=200, prefix="+")
+        for sp in (self.spin_sm, self.spin_sp):
+            sp.setToolTip("Average each fitted frame with this many frames before / after it")
+        self.spin_workers = QtWidgets.QSpinBox(minimum=1, maximum=max(1, (os.cpu_count() or 2)), suffix=" workers")
+        self.spin_workers.setToolTip("Frames fitted in parallel (processes). Each needs ~0.5 GB and a CPU core.")
+        self.btn_fit_scan = QtWidgets.QPushButton("Fit this scan")
+        self.btn_fit_scan.setToolTip("Fit the frames of the open scan with the phases and options above "
+                                     "(frames already fitted with the same setup are skipped)")
+        self.ed_sscans = QtWidgets.QLineEdit()
+        self.ed_sscans.setPlaceholderText("scans, e.g. 101-120 (empty = all)")
+        self.btn_fit_scans = QtWidgets.QPushButton("Fit these scans")
+        self.chk_sauto = QtWidgets.QCheckBox("fit every new scan automatically")
+        self.chk_sauto.setToolTip("Each new scan is fitted with the setup above; a scan still being measured is "
+                                  f"refitted as frames arrive (every {5} frames, or when it stops growing)")
+        self.btn_sstop = QtWidgets.QPushButton("Stop")
+        self.btn_trends = QtWidgets.QPushButton("Trends…")
+        self.btn_trends.setStyleSheet("font-weight:600")
+        self.btn_trends.setToolTip("Refined parameters (amount, a, c, size, strain, Rwp) against the scan number")
+        self.ed_res = QtWidgets.QLineEdit()
+        self.ed_res.setToolTip("Folder where every frame fit is saved (one file per scan and setup) and read "
+                               "back at start. One per experiment.")
+        b2 = QtWidgets.QPushButton("…")
+        b2.setFixedWidth(30)
+        b2.clicked.connect(self._browse_results)
+        self.lbl_scan = QtWidgets.QLabel("")
+        self.lbl_scan.setWordWrap(True)
+        gl.addWidget(self.ed_sframes, 0, 0, 1, 4)
+        gl.addWidget(self.spin_sm, 1, 0)
+        gl.addWidget(self.spin_sp, 1, 1)
+        gl.addWidget(self.spin_workers, 1, 2, 1, 2)
+        gl.addWidget(self.btn_fit_scan, 2, 0, 1, 2)
+        gl.addWidget(self.btn_trends, 2, 2, 1, 2)
+        gl.addWidget(self.ed_sscans, 3, 0, 1, 2)
+        gl.addWidget(self.btn_fit_scans, 3, 2, 1, 2)
+        gl.addWidget(self.chk_sauto, 4, 0, 1, 3)
+        gl.addWidget(self.btn_sstop, 4, 3)
+        gl.addWidget(QtWidgets.QLabel("Results"), 5, 0)
+        gl.addWidget(self.ed_res, 5, 1, 1, 2)
+        gl.addWidget(b2, 5, 3)
+        gl.addWidget(self.lbl_scan, 6, 0, 1, 4)
+        gl.setRowStretch(7, 1)
+        self.stack.add(Section("Fit scans frame by frame (trends)", g, name="scans"), 0)
         pl.addWidget(self.stack, 1)
 
         # overlay curves in the pattern
@@ -221,11 +282,24 @@ class RefinePanel(QtWidgets.QWidget):
         self.chk_overlay.toggled.connect(lambda *_: self.show_overlay())
         self.fitview = FitView(self.win)
         self.btn_view_fit.clicked.connect(self.open_fit_view)
+        self.fitter = ScanFitter(self)
+        self.trends = TrendWindow(self, self.fitter)
+        self.fitter.status.connect(self.lbl_scan.setText)
+        self.btn_fit_scan.clicked.connect(self.fit_this_scan)
+        self.btn_fit_scans.clicked.connect(self.fit_these_scans)
+        self.ed_sscans.returnPressed.connect(self.fit_these_scans)
+        self.btn_sstop.clicked.connect(self.fitter.stop)
+        self.btn_trends.clicked.connect(self.trends.open)
+        self.chk_sauto.toggled.connect(lambda on: interlog.action("auto scan fits", "on" if on else "off"))
+        self.ed_res.editingFinished.connect(lambda: self.fitter.load_saved(self.results_dir()))
+        self._grow_timer = QtCore.QTimer(self, interval=20000)
+        self._grow_timer.timeout.connect(lambda: self.fitter.poll_quiet(self.win.sources, lambda src: self.scan_job(src, quiet=True)))
+        self._grow_timer.start()
 
         if self.engine is None:
             msg = ("rietx not found: run install_refine.bat (needs Python ≥ 3.11). "
                    "Profiles can be viewed; calibration and fits are disabled.")
-            for w in (self.btn_cal, self.btn_fit):
+            for w in (self.btn_cal, self.btn_fit, self.btn_fit_scan, self.btn_fit_scans, self.chk_sauto):
                 w.setEnabled(False)
                 w.setToolTip(msg)
             self.lbl_job.setText(msg)
@@ -257,6 +331,19 @@ class RefinePanel(QtWidgets.QWidget):
         self.set_options(opts)
         self.chk_autoview.setChecked(s.value("ref_autoview", True, bool))
         self.chk_overlay.setChecked(s.value("ref_overlay", True, bool))
+        try:
+            self._phase_opts = json.loads(s.value("ref_phase_opts", "{}", str))
+        except Exception:
+            self._phase_opts = {}
+        self.ed_sframes.setText(s.value("ref_scan_frames", "", str))
+        self.spin_sm.setValue(int(s.value("ref_scan_m", 0)))
+        self.spin_sp.setValue(int(s.value("ref_scan_p", 0)))
+        self.spin_workers.setValue(int(s.value("ref_workers", max(1, min(4, (os.cpu_count() or 2) // 2)))))
+        self.ed_sscans.setText(s.value("ref_scan_filter", "", str))
+        self.chk_sauto.setChecked(s.value("ref_scan_auto", False, bool))
+        self.ed_res.setText(s.value("ref_results_dir", refine.DEFAULT_RESULTS_DIR, str))
+        if self.engine is not None:
+            QtCore.QTimer.singleShot(0, lambda: self.fitter.load_saved(self.results_dir()))
         self.stack.restore()
         self.reload_profiles()
 
@@ -274,12 +361,22 @@ class RefinePanel(QtWidgets.QWidget):
         s.setValue("ref_autoview", self.chk_autoview.isChecked())
         self.fitview.save_settings()
         s.setValue("ref_overlay", self.chk_overlay.isChecked())
+        s.setValue("ref_phase_opts", json.dumps(self.phase_opts(all_phases=True)))
+        s.setValue("ref_scan_frames", self.ed_sframes.text())
+        s.setValue("ref_scan_m", self.spin_sm.value())
+        s.setValue("ref_scan_p", self.spin_sp.value())
+        s.setValue("ref_workers", self.spin_workers.value())
+        s.setValue("ref_scan_filter", self.ed_sscans.text())
+        s.setValue("ref_scan_auto", self.chk_sauto.isChecked())
+        s.setValue("ref_results_dir", self.ed_res.text())
+        self.trends.save_settings()
         self.stack.save()
 
     def shutdown(self):
-        if self.proc is not None:
-            self.proc.kill()
-            self.proc.waitForFinished(2000)
+        for pr in (self.proc, self.fitter.proc):
+            if pr is not None:
+                pr.kill()
+                pr.waitForFinished(2000)
 
     # ------------------------------------------------------------------ options
     def options(self) -> dict:
@@ -288,6 +385,7 @@ class RefinePanel(QtWidgets.QWidget):
         o["method"] = "rietveld" if o["method"] == "Rietveld" else "lebail"
         o["bg"] = self.cmb_bg.currentText() if self.cmb_bg.currentText() == "auto" else "n"
         o["bg_terms"] = self.spin_bg.value()
+        o["phase_opts"] = self.phase_opts()
         o["seed_bg"] = self.chk_seed.isChecked()
         return o
 
@@ -308,6 +406,9 @@ class RefinePanel(QtWidgets.QWidget):
         for k in ("biso", "texture"):
             self.opt[k].setEnabled(riet)
             self.opt_labels[k].setEnabled(riet)
+        for combos in getattr(self, "phase_combos", {}).values():
+            for k in ("biso", "texture"):
+                combos[k].setEnabled(riet)
         self.btn_fit.setText("Fit frame (Rietveld)" if riet else "Fit frame (Le Bail)")
 
     def _bg_enable(self):
@@ -321,27 +422,53 @@ class RefinePanel(QtWidgets.QWidget):
 
     # ------------------------------------------------------------------ phases
     def set_phases(self, phases):
-        """Called by the window whenever the reference phases are (re)loaded."""
+        """Called by the window whenever the reference phases are (re)loaded: one row per refinable
+        phase with its tick and its own options ('=' = the fit options for all phases)."""
         state = self.fit_phases() if self.fit_checks else self._fit_state
+        if self.phase_combos:
+            self._phase_opts.update(self.phase_opts(all_phases=True))
         try:
             ok = set(refine.refinable_phases(self.win.phases_path))
         except Exception:
             ok = set()
-        while self.phase_grid.count():
-            w = self.phase_grid.takeAt(0).widget()
-            if w is not None:
-                w.deleteLater()
-        self.fit_checks = {}
-        i = 0
-        for p in phases:
-            if p.name not in ok:
-                continue  # sticks-only phases (e.g. turbostratic C) cannot be refined
+        t = self.phase_table
+        t.setRowCount(0)
+        self.fit_checks, self.phase_combos = {}, {}
+        rows = [p for p in phases if p.name in ok]   # sticks-only phases (turbostratic C) cannot be refined
+        t.setRowCount(len(rows))
+        for i, p in enumerate(rows):
             cb = QtWidgets.QCheckBox(p.name)
             cb.setChecked(p.name in state)
-            cb.setStyleSheet(f"QCheckBox {{ color: {p.color}; font-weight: 600; }}")
-            self.phase_grid.addWidget(cb, i // 2, i % 2)
+            cb.setStyleSheet(f"QCheckBox {{ color: {p.color}; font-weight: 600; margin-left: 3px; }}")
+            t.setCellWidget(i, 0, cb)
             self.fit_checks[p.name] = cb
-            i += 1
+            combos = {}
+            own = self._phase_opts.get(p.name) or {}
+            for j, (k, lab, choices) in enumerate(PHASE_COLS):
+                c = QtWidgets.QComboBox()
+                c.addItems(["="] + list(choices))
+                c.setCurrentIndex(max(0, c.findText(str(own.get(k, "=")))))
+                c.setToolTip(f"{p.name}: {lab}. '=' follows the fit options below")
+                t.setCellWidget(i, 1 + j, c)
+                combos[k] = c
+            self.phase_combos[p.name] = combos
+        t.resizeColumnsToContents()
+        t.setFixedHeight(t.horizontalHeader().height() + 24 * min(max(len(rows), 1), 6) + 4)
+        self._method_enable()
+
+    def phase_opts(self, all_phases: bool = False) -> dict:
+        """Per-phase overrides {name: {option: value}} (only values other than '=')."""
+        out = {}
+        for n, combos in self.phase_combos.items():
+            if not all_phases and not self.fit_checks[n].isChecked():
+                continue
+            d = {k: c.currentText() for k, c in combos.items() if c.currentText() != "="}
+            if d:
+                out[n] = d
+        if all_phases:  # keep the settings of phases not in the current reference list
+            for n, d in getattr(self, "_phase_opts", {}).items():
+                out.setdefault(n, d) if n not in self.phase_combos else None
+        return out
 
     def fit_phases(self) -> List[str]:
         return [n for n, c in self.fit_checks.items() if c.isChecked()]
@@ -559,6 +686,73 @@ class RefinePanel(QtWidgets.QWidget):
                         f"q {q0:g}-{q1:g}", json.dumps(self.options()))
         avg = f" (average of frames {lo}–{hi})" if hi > lo else ""
         self._start_job(job, f"Fitting {sc.key} frame {f}{avg} with {', '.join(names)} …")
+
+    # ------------------------------------------------------------------ scan fits
+    def results_dir(self) -> str:
+        return self.ed_res.text().strip() or refine.DEFAULT_RESULTS_DIR
+
+    def _browse_results(self):
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Folder for the refinement results", self.results_dir())
+        if d:
+            self.ed_res.setText(os.path.normpath(d))
+            self.fitter.load_saved(self.results_dir())
+
+    def scan_job(self, src, quiet=False) -> Optional[dict]:
+        """Job for fitting the frames of scan `src` with the current phases, options and range."""
+        names = self.fit_phases()
+        msg = None
+        if not names:
+            msg = "Tick at least one phase to fit."
+        elif self.spin_q1.value() <= self.spin_q0.value():
+            msg = "q range: max must be above min."
+        elif self.engine is None:
+            msg = "No rietx engine."
+        if msg:
+            if not quiet:
+                self.lbl_scan.setText(msg)
+            return None
+        try:
+            frames = parse_frames(self.ed_sframes.text(), src.n_frames) if self.ed_sframes.text().strip() else None
+        except ValueError as e:
+            self.lbl_scan.setText(str(e))
+            return None
+        manual = (self.cmb_prof.currentData() or AUTO) != AUTO
+        ppath = self.active.path if (manual and self.active) else None
+        opts = self.options()
+        q_range = (self.spin_q0.value(), self.spin_q1.value())
+        setup = refine.setup_of(names, opts, q_range, self.spin_med.value(), ppath)
+        sid = refine.setup_id(setup)
+        self.fitter.register_setup(sid, setup)
+        return dict(kind="scan", source=refine.source_to_dict(src), frames=frames, minus=self.spin_sm.value(),
+                    plus=self.spin_sp.value(), phases=names, phases_path=self.win.phases_path, options=opts,
+                    q_range=list(q_range), median=self.spin_med.value(), profile_path=ppath,
+                    profile_dirs=[self.ed_dir.text().strip() or refine.DEFAULT_PROFILE_DIR],
+                    setup=setup, setup_id=sid, label=refine.setup_label(setup),
+                    results_dir=self.results_dir(), workers=self.spin_workers.value())
+
+    def fit_this_scan(self):
+        sc = self.win.scan
+        if sc is None:
+            return
+        src = self.win.sources.get(sc.key) or sc.source
+        job = self.scan_job(src)
+        if job is not None:
+            if not self.fitter.enqueue(job):
+                self.lbl_scan.setText(f"{sc.key} is already queued with this setup.")
+
+    def fit_these_scans(self):
+        keys = scan_filter(self.ed_sscans.text(), self.win.sources)
+        n = 0
+        for k in sorted(keys, key=lambda k: self.win.sources[k].mtime):
+            job = self.scan_job(self.win.sources[k])
+            if job is None:
+                return
+            n += self.fitter.enqueue(job)
+        self.lbl_scan.setText(f"{n} scan(s) queued.")
+
+    def sources_changed(self, srcs, new_keys):
+        self.fitter.sources_changed(srcs, new_keys, self.chk_sauto.isChecked() and self.engine is not None,
+                                    lambda src: self.scan_job(src, quiet=True))
 
     # ------------------------------------------------------------------ process
     def _start_job(self, job, text):
