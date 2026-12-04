@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 
+import numpy as np
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -114,6 +116,40 @@ def main():
     check(set(tw.points()[0][4]) == {"Pt", "Ir"}, "all phases")
     tw.cmb_mode.setCurrentIndex(1)
     check(len(tw.points()) == 1 and tw.points()[0][3] is None, "mean of the frames")
+    # frame N, frame N ± averaged, most of the phase ± averaged
+    tw.chk_all.setChecked(False)
+    pa = {fr: r["phases"]["Pt"]["a"][0] for fr, r in recs.items()}
+    tw.cmb_mode.setCurrentIndex(4)
+    tw.spin_frame.setValue(50)
+    pts = tw.points()
+    check(tw.spin_frame.isEnabled() and not tw.spin_am.isEnabled() and len(pts) == 1 and pts[0][2] == 50
+          and abs(pts[0][4]["Pt"]["a"][0] - pa[50]) < 1e-12, "frame N = 50")
+    tw.spin_frame.setValue(45)
+    check(tw.points() == [], "frame N not fitted: no point")
+    tw.cmb_mode.setCurrentIndex(5)
+    tw.spin_frame.setValue(50)
+    tw.spin_am.setValue(10)
+    tw.spin_ap.setValue(10)
+    pts = tw.points()
+    check(len(pts) == 1 and abs(pts[0][4]["Pt"]["a"][0] - np.mean([pa[40], pa[50], pa[60]])) < 1e-12
+          and np.isfinite(pts[0][4]["Pt"]["a"][1]), "frame 50 averaged −10/+10 = mean of 40, 50, 60 (± s.e.)")
+    tw.cmb_mode.setCurrentIndex(6)
+    pts = tw.points()
+    check(len(pts) == 1 and pts[0][2] == best and abs(pts[0][4]["Pt"]["a"][0] - np.mean(
+        [pa[f] for f in pa if best - 10 <= f <= best + 10])) < 1e-12, f"most Pt (frame {best}) averaged −10/+10")
+    tw.cmb_mode.setCurrentIndex(0)
+    # refit every scan of the series with changed settings → a second series
+    rp.phase_combos["Pt"]["size"].setCurrentText("fix")
+    tw.btn_refit.click()
+    check(rp.fitter.busy() or rp.fitter.queue, "refit queued")
+    check(wait(lambda: not rp.fitter.busy() and not rp.fitter.queue, 600, app), "refit finished")
+    sids = [s_ for s_ in rp.fitter.store if rp.fitter.store[s_]]
+    other = [s_ for s_ in sids if s_ != sid]
+    check(len(sids) == 2 and other and sorted(rp.fitter.store[other[0]].get(key, {})) == [40, 50, 60]
+          and all(r["phases"]["Pt"].get("size_nm") is None for r in rp.fitter.store[other[0]][key].values()),
+          "refit made a second series with Pt size fixed")
+    tw.refresh()
+    check(tw.cmb_setup.count() == 2 and tw.sid() == other[0], "the new series is shown first")
     if shot:
         tw.cmb_mode.setCurrentIndex(3)
         app.processEvents()
@@ -138,7 +174,7 @@ def main():
     rp2 = w2.refine_panel
     check(wait(lambda: rp2.fitter.store and not rp2.fitter.busy(), 120, app), "saved results read at start")
     n = sum(len(v) for d in rp2.fitter.store.values() for v in d.values())
-    check(n == 3 and rp2.fitter.setups.get(sid, {}).get("label", "").startswith("Le Bail"),
+    check(n == 6 and rp2.fitter.setups.get(sid, {}).get("label", "").startswith("Le Bail"),
           f"{n} saved frame fits, setup {rp2.fitter.setups.get(sid, {}).get('label')!r}")
     check(rp2.phase_combos.get("Ir", {}).get("cell") is not None
           and rp2.phase_combos["Ir"]["cell"].currentText() == "fix", "per-phase options remembered")

@@ -476,12 +476,18 @@ At start (and when the results folder changes) the engine reads the folder back 
 window. Setup (newest first, with numbers of scans and frames), reference phase, amount measure
 (integrated intensity, intensity share, scale (Rietveld), weight fraction (Rietveld); default scale for
 Rietveld, integrated intensity for Le Bail), point per scan: **the frame with the most of the reference
-phase** (largest amount; default), the mean of the frames (± standard error), the last frame, or every
-frame of one scan (x = frame). Plots (each on/off): amount, a, c, size, microstrain, Rwp, with esd bars;
+phase** (largest amount; default), the mean of the frames (± standard error), the last frame, every
+frame of one scan (x = frame), frame N of every scan (−1 = last), frame N averaged over its fitted
+neighbours N−m…N+p, or the frame with the most of the phase averaged likewise (averages: mean ± standard
+error of the refined values of the fitted frames in the window; a scan without a fitted frame there has
+no point). Plots (each on/off): amount, a, c, size, microstrain, Rwp, with esd bars;
 the reference phase or all phases (at the chosen frame) in their phase colours. A fit with a ✖ check or
 a flag on the phase is hollow; *hide fits with problems* leaves them out (also from the frame choice).
 Table of the points; click a point or double-click a row to show that scan and frame. *Export* writes
 every frame of the setup (TSV with esd); *Forget* removes a setup from the window (files stay).
+*Refit all these scans with the current settings* queues every scan of the shown series again with the
+phases, per-phase options, q range and frames now set in the tab (R15); the new series is shown as soon
+as it has results. Same settings = same setup: only frames not fitted yet are done.
 
 Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-started sequential fits
 (rietx `refine_sequential`) as an alternative to cold per-frame fits; trend panel next to the heatmap.

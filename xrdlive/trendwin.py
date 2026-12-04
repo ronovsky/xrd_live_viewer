@@ -33,7 +33,9 @@ GROW_QUIET_S = 60.0      # …or when it has not grown for this long
 SCAN_TIMEOUT_S = 6 * 3600
 
 POINT_MODES = ("per scan: frame with the most of the phase", "per scan: mean of its frames",
-               "per scan: last frame", "frames of one scan")
+               "per scan: last frame", "frames of one scan", "per scan: frame N",
+               "per scan: frame N, averaged −/+ frames", "per scan: most of the phase, averaged −/+ frames")
+M_MAX, M_MEAN, M_LAST, M_ONE, M_FRAME, M_FRAME_AVG, M_MAX_AVG = range(7)
 AMOUNTS = OrderedDict([
     ("area", ("integrated intensity", "∫ phase curve dq: Le Bail and Rietveld")),
     ("area_frac", ("intensity share (%)", "the phase's share of the summed phase intensities")),
@@ -266,6 +268,7 @@ class TrendWindow(QtWidgets.QWidget):
         s = self.win.settings
         self.setWindowTitle("Refinement trends — parameters vs scan")
         self._dirty = False
+        self._select_next = None
 
         ctl = QtWidgets.QWidget()
         cl = QtWidgets.QVBoxLayout(ctl)
@@ -304,10 +307,29 @@ class TrendWindow(QtWidgets.QWidget):
         gl.addWidget(self.cmb_amount, 2, 1)
         gl.addWidget(QtWidgets.QLabel("point"), 3, 0)
         gl.addWidget(self.cmb_mode, 3, 1)
-        gl.addWidget(QtWidgets.QLabel("scan"), 4, 0)
-        gl.addWidget(self.cmb_scan, 4, 1)
-        gl.addWidget(self.chk_all, 5, 0, 1, 2)
-        gl.addWidget(self.chk_hide, 6, 0, 1, 2)
+        self.spin_frame = QtWidgets.QSpinBox(minimum=-1, maximum=99999, prefix="frame ",
+                                             value=int(s.value("trend_frame", 0)))
+        self.spin_frame.setToolTip("Frame (slider position) taken in every scan; −1 = the last one")
+        self.spin_am = QtWidgets.QSpinBox(minimum=0, maximum=500, prefix="avg −", value=int(s.value("trend_am", 1)))
+        self.spin_ap = QtWidgets.QSpinBox(minimum=0, maximum=500, prefix="+", value=int(s.value("trend_ap", 1)))
+        for sp in (self.spin_am, self.spin_ap):
+            sp.setToolTip("Refined values of the fitted frames from N−minus to N+plus are averaged "
+                          "(mean ± standard error); frames not fitted in that window are left out")
+        fr = QtWidgets.QHBoxLayout()
+        fr.addWidget(self.spin_frame)
+        fr.addWidget(self.spin_am)
+        fr.addWidget(self.spin_ap)
+        gl.addWidget(QtWidgets.QLabel("frame"), 4, 0)
+        gl.addLayout(fr, 4, 1)
+        gl.addWidget(QtWidgets.QLabel("scan"), 5, 0)
+        gl.addWidget(self.cmb_scan, 5, 1)
+        gl.addWidget(self.chk_all, 6, 0, 1, 2)
+        gl.addWidget(self.chk_hide, 7, 0, 1, 2)
+        self.btn_refit = QtWidgets.QPushButton("Refit all these scans with the current settings")
+        self.btn_refit.setToolTip("Queue every scan of this series again with the phases, per-phase options, q "
+                                  "range and frames now set in the Refinement tab. Different settings make a new "
+                                  "series; frames already fitted with the same settings are skipped.")
+        gl.addWidget(self.btn_refit, 8, 0, 1, 2)
         cl.addWidget(g)
 
         g = QtWidgets.QGroupBox("Plots")
@@ -399,6 +421,9 @@ class TrendWindow(QtWidgets.QWidget):
         for w in (self.cmb_phase, self.cmb_mode, self.cmb_scan, self.cmb_amount):
             w.currentIndexChanged.connect(lambda *_: self.redraw())
         self.cmb_mode.currentIndexChanged.connect(lambda *_: self._mode_enable())
+        for sp in (self.spin_frame, self.spin_am, self.spin_ap):
+            sp.valueChanged.connect(lambda *_: self.redraw())
+        self.btn_refit.clicked.connect(self.refit_all)
         self.chk_all.toggled.connect(lambda *_: self.redraw())
         self.chk_hide.toggled.connect(lambda *_: self.redraw())
         self.btn_export.clicked.connect(self.export)
@@ -431,6 +456,9 @@ class TrendWindow(QtWidgets.QWidget):
         s.setValue("trend_split", self.split.saveState())
         s.setValue("trend_split_v", self.split_v.saveState())
         s.setValue("trend_mode", self.cmb_mode.currentIndex())
+        s.setValue("trend_frame", self.spin_frame.value())
+        s.setValue("trend_am", self.spin_am.value())
+        s.setValue("trend_ap", self.spin_ap.value())
         s.setValue("trend_all", self.chk_all.isChecked())
         s.setValue("trend_hide", self.chk_hide.isChecked())
         s.setValue("trend_params", json.dumps([k for k, c in self.chk_par.items() if c.isChecked()]))
@@ -444,6 +472,8 @@ class TrendWindow(QtWidgets.QWidget):
         sids = [sid for sid in f.store if f.store[sid]]
         sids.sort(key=lambda sid: -f.setups.get(sid, {}).get("t", 0.0))
         cur = self.cmb_setup.currentData()
+        if self._select_next in sids:     # a refit: show its series as soon as it has results
+            cur, self._select_next = self._select_next, None
         self.cmb_setup.blockSignals(True)
         self.cmb_setup.clear()
         for sid in sids:
@@ -501,7 +531,16 @@ class TrendWindow(QtWidgets.QWidget):
         self.redraw()
 
     def _mode_enable(self):
-        self.cmb_scan.setEnabled(self.cmb_mode.currentIndex() == 3)
+        m = self.cmb_mode.currentIndex()
+        self.cmb_scan.setEnabled(m == M_ONE)
+        self.spin_frame.setEnabled(m in (M_FRAME, M_FRAME_AVG))
+        self.spin_am.setEnabled(m in (M_FRAME_AVG, M_MAX_AVG))
+        self.spin_ap.setEnabled(m in (M_FRAME_AVG, M_MAX_AVG))
+
+    def refit_all(self):
+        keys = sorted(self.fitter.store.get(self.sid() or "", {}))
+        if keys:
+            self.panel.refit_scans(keys)
 
     # ------------------------------------------------------------------ values
     def amount(self, rec: dict, phase: str):
@@ -546,7 +585,22 @@ class TrendWindow(QtWidgets.QWidget):
         def vals(rec):
             return {n: {k: self.value(rec, n, k) for k in PARAMS} for n in names}
 
-        if mode == 3:
+        def mean(recs):
+            v = {}
+            for n in names:
+                v[n] = {}
+                for k in PARAMS:
+                    arr = np.array([self.value(r, n, k)[0] for r in recs], float)
+                    m = np.isfinite(arr)
+                    v[n][k] = ((float(np.mean(arr[m])), float(np.std(arr[m]) / np.sqrt(m.sum())) if m.sum() > 1
+                                else np.nan) if m.any() else (np.nan, np.nan))
+            return v
+
+        def window(good, centre):
+            lo, hi = centre - self.spin_am.value(), centre + self.spin_ap.value()
+            return [r for r in good if lo <= int(r["frame"]) <= hi]
+
+        if mode == M_ONE:
             key = self.cmb_scan.currentText()
             for fr, rec in sorted((data.get(key) or {}).items()):
                 if hide and self.bad(rec, ref):
@@ -560,26 +614,31 @@ class TrendWindow(QtWidgets.QWidget):
             good = [r for r in recs.values() if r.get("ok") and not (hide and self.bad(r, ref))]
             if not good:
                 continue
-            if mode == 0:
+            if mode in (M_MAX, M_MAX_AVG):
                 am = [self.amount(r, ref)[0] for r in good]
                 if not np.any(np.isfinite(am)):
                     continue
-                rec = good[int(np.nanargmax(am))]
-                out.append((float(no), key, int(rec["frame"]), rec, vals(rec), self.bad(rec, ref)))
-            elif mode == 2:
-                rec = max(good, key=lambda r: r["frame"])
-                out.append((float(no), key, int(rec["frame"]), rec, vals(rec), self.bad(rec, ref)))
+                centre = int(good[int(np.nanargmax(am))]["frame"])
+            elif mode == M_LAST:
+                centre = max(int(r["frame"]) for r in good)
+            elif mode in (M_FRAME, M_FRAME_AVG):
+                n_fr = max(int(r.get("n_frames") or 0) for r in good)
+                centre = self.spin_frame.value() if self.spin_frame.value() >= 0 else n_fr - 1
             else:
-                v = {}
-                for n in names:
-                    v[n] = {}
-                    for k in PARAMS:
-                        arr = np.array([self.value(r, n, k)[0] for r in good], float)
-                        m = np.isfinite(arr)
-                        v[n][k] = ((float(np.mean(arr[m])), float(np.std(arr[m]) / np.sqrt(m.sum())) if m.sum() > 1
-                                    else np.nan) if m.any() else (np.nan, np.nan))
-                fr = int(np.median([r["frame"] for r in good]))
-                out.append((float(no), key, fr, None, v, any(self.bad(r, ref) for r in good)))
+                centre = None
+            if mode == M_MEAN:
+                sel = good
+                centre = int(np.median([r["frame"] for r in good]))
+            elif mode in (M_FRAME_AVG, M_MAX_AVG):
+                sel = window(good, centre)
+            else:
+                sel = [r for r in good if int(r["frame"]) == centre]
+            if not sel:
+                continue   # that frame (window) was not fitted in this scan
+            if len(sel) == 1:
+                out.append((float(no), key, centre, sel[0], vals(sel[0]), self.bad(sel[0], ref)))
+            else:
+                out.append((float(no), key, centre, None, mean(sel), any(self.bad(r, ref) for r in sel)))
         out.sort(key=lambda t: t[0])
         return out
 
@@ -599,7 +658,7 @@ class TrendWindow(QtWidgets.QWidget):
         self.plots["amount"].setLabel("left", am_lab)
         last = shown[-1] if shown else None
         for k, p in self.plots.items():
-            p.setLabel("bottom", ("frame" if self.cmb_mode.currentIndex() == 3 else "scan number") if k == last else "")
+            p.setLabel("bottom", ("frame" if self.cmb_mode.currentIndex() == M_ONE else "scan number") if k == last else "")
         cols = {p.name: p.color for p in getattr(self.win, "phases", []) or []}
         names = list(pts[0][4]) if pts else []
         x = np.array([t[0] for t in pts], float)
@@ -660,7 +719,7 @@ class TrendWindow(QtWidgets.QWidget):
         t.setRowCount(len(pts))
         for i, (x, key, fr, rec, v, bad) in enumerate(pts):
             no = scan_no(key)
-            probs = "; ".join((rec or {}).get("problems") or []) if rec else ("mean of frames" + (" (some flagged)" if bad else ""))
+            probs = "; ".join((rec or {}).get("problems") or []) if rec else ("mean of frames around" + (" (some flagged)" if bad else ""))
             row = [(key, None), (no, float(no) if no.isdigit() else None), (str(fr), fr),
                    (f"{v[names[0]]['rwp'][0]:.4f}" if names and np.isfinite(v[names[0]]["rwp"][0]) else "",
                     v[names[0]]["rwp"][0] if names else None), (probs, None)]

@@ -4,6 +4,26 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.16.1: trend points at frame N / averaged windows; refit all scans
+
+**Request.** More choices for the point standing for a scan in the trends (a specific frame, that frame
+with ± frames averaged, the maximum with ± frames averaged) and refitting all scans with the current
+per-phase settings.
+
+**Decisions.** "Specific scan number" read as a specific frame (slider position) of every scan, since
+the point chooses the frame per scan. Averaging here is of the refined values of fitted frames in the
+window (mean ± standard error), not of the patterns (that is the −/+ averaging of the scan fit itself);
+frames not fitted in the window are left out, and a scan with none has no point. *Refit all these scans*
+queues the series' scans with the tab's current setup (a new series when anything changed) and shows
+the new series once it has results.
+
+**Tests.** scanfit_test adds: frame N = 50 → that record; frame 45 (not fitted) → no point; frame 50
+−10/+10 → mean of 40, 50, 60 with s.e.; most Pt (frame 60) −10/+10 → mean of 50, 60; refit with Pt
+size fixed → second series of 3 frames, sizes not refined, shown first; a new window reads 6 saved
+fits back. All other tests OK.
+
+---
+
 ## 2026-12-04 — v0.16.0: fit whole scans, trends vs scan number, per-phase options
 
 **Request.** Fit the whole scan frame by frame and every incoming scan from the Refinement tab; show

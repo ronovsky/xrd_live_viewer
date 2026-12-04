@@ -750,6 +750,29 @@ class RefinePanel(QtWidgets.QWidget):
             n += self.fitter.enqueue(job)
         self.lbl_scan.setText(f"{n} scan(s) queued.")
 
+    def refit_scans(self, keys):
+        """Queue these scans again with the current phases, options, q range and frames (a new setup
+        unless nothing changed; frames already fitted with the same setup are skipped)."""
+        missing = [k for k in keys if k not in self.win.sources]
+        n, sid = 0, None
+        for k in sorted((k for k in keys if k in self.win.sources), key=lambda k: self.win.sources[k].mtime):
+            job = self.scan_job(self.win.sources[k])
+            if job is None:
+                return 0
+            sid = job["setup_id"]
+            n += self.fitter.enqueue(job)
+        if sid is not None:
+            self.trends._select_next = sid
+        interlog.action("refit scans", f"{n} queued", f"{len(missing)} not in the scan list")
+        msg = f"Refit: {n} scan(s) queued with the current settings"
+        if sid is not None and self.trends.sid() == sid:
+            msg += " — same settings as this series: only frames not fitted yet are done"
+        if missing:
+            msg += f"; {len(missing)} not in the scan list (folder not watched?)"
+        self.lbl_scan.setText(msg)
+        self.trends.lbl_status.setText(msg)
+        return n
+
     def sources_changed(self, srcs, new_keys):
         self.fitter.sources_changed(srcs, new_keys, self.chk_sauto.isChecked() and self.engine is not None,
                                     lambda src: self.scan_job(src, quiet=True))
