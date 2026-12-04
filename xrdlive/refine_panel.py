@@ -59,7 +59,7 @@ class RefinePanel(QtWidgets.QWidget):
     def _build(self):
         pl = QtWidgets.QVBoxLayout(self)
         pl.setContentsMargins(4, 4, 4, 4)
-        self.stack = SectionStack(self.win.settings, "refine_split")
+        self.stack = SectionStack(self.win.settings, "refine_panel")
 
         g = QtWidgets.QWidget()
         gl = QtWidgets.QGridLayout(g)

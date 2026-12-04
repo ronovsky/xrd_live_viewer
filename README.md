@@ -51,7 +51,7 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Follow one peak | *Normalize: ÷ peak height (or area) in q range*, drag the blue region onto the peak (or zoom to it and press *= view*). Every frame and pin then has that peak at 1, unaffected by Ti. Tick *Peak trace next to heatmap* to see its height (area) against frame |
 | Phase info | lines carry hkl labels (toggle *hkl labels*; zoom in to see more); hovering shows phase, hkl, d and I_rel |
 | Line / label style | *line width* and *hkl size* (+ *bold*) under *Reference phases* |
-| Interaction log | everything you do (clicks, settings, pan/zoom, frames shown, fits, scans, errors; not mouse hover) goes to `logs/<session>/` as `actions`, `view`, `frames`, `fits` text files; `--no-log` to switch off, `--log-dir D` to put them elsewhere |
+| Interaction log | everything you do (clicks, settings, pan/zoom, frames shown, fits, scans, errors; not mouse hover) goes to `logs/<session>/` as `actions`, `view`, `frames`, `fits` text files; *Log my interaction* (Experiment folder) or `--no-log` to switch off, *Open log folder*, `--log-dir D` to put them elsewhere |
 | Side panel | click a section header (*Display*, *Compare frames*, …) to collapse it; drag the handle between sections to change their heights (the pin list grows with its section); same in the *Refinement* tab; remembered |
 | Lattice parameters | edit `xrdlive/phases.json`, then press *Reload* |
 | Live measurement | tick *Follow last frame*; *Auto-open newest scan* switches to new scans |

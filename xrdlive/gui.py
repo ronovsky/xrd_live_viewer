@@ -22,7 +22,7 @@ from .compare import ComparePanel, scan_no
 from .refine_panel import RefinePanel
 from .fitwin import FitWindow
 from .widgets import (SORT_ROLE, Section, SectionStack, SortTreeItem, adjustable_columns, fit_columns,
-                      save_columns)
+                      save_columns, thick_edges)
 
 pg.setConfigOptions(imageAxisOrder="row-major", antialias=False, background="w", foreground="k")
 
@@ -193,11 +193,12 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__()
         # interaction log (B18): only when a log folder is given (the program entry point does)
         self.ilog = None
-        if log_dir:
-            self.ilog = interlog.InteractionLog(
-                log_dir, header=f"xrdlive {__version__}; folder {folder or '(last used)'}").install()
-        self.setWindowTitle(f"XRD live viewer {__version__}")
+        self._log_dir = log_dir
+        self._log_folder_arg = folder
         self.settings = settings or QtCore.QSettings("MA7305", "xrdlive")
+        if log_dir and self.settings.value("log_on", True, bool):
+            self._start_log()
+        self.setWindowTitle(f"XRD live viewer {__version__}")
         self.phases_path = phases_path or ph.DEFAULT_PATH
         self.phases = []
         self.phase_checks = {}
@@ -218,13 +219,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self._cur_key = None        # cache of the averaged current pattern
         self._cur_val = None
 
+        self._last_frame_log = None
+        self._yfit_key = None   # (scan, intensity mode, log) the y range was last fitted for
         self._build_ui()
         self._restore_settings(folder, poll_s, depth)
         self._load_phases()
-        self._last_frame_log = None
-        if self.ilog is not None:
+        if self._log_dir:
             from .uilog import UiWatcher
-            self.uiwatch = UiWatcher(self)
+            self.uiwatch = UiWatcher(self)   # hooks stay; they write only while a log is running
+        self.chk_log.toggled.connect(self._log_toggled)
         self._start_backend()
         if self.settings.value("fit_open", False, bool):
             QTimer.singleShot(0, self.fitwin.open)
@@ -298,6 +301,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                              brush=pg.mkBrush(0, 150, 255, 35), pen=pg.mkPen((0, 120, 220), width=1),
                                              hoverBrush=pg.mkBrush(0, 150, 255, 60))
         self.pk_region.setZValue(-5)
+        thick_edges(self.pk_region, (0, 120, 220))
         self.pk_region.setVisible(False)
         self.pk_region.setToolTip("Peak q range for normalization / peak trace: drag it or its edges")
         self.p1.addItem(self.pk_region, ignoreBounds=True)
@@ -376,7 +380,7 @@ class MainWindow(QtWidgets.QMainWindow):
         dock = QtWidgets.QDockWidget("Data & display", self)
         dock.setObjectName("controls")
         dock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
-        self.stack = SectionStack(self.settings, "side_split")
+        self.stack = SectionStack(self.settings, "side_panel")
 
         g = QtWidgets.QWidget()
         gl = QtWidgets.QGridLayout(g)
@@ -396,6 +400,20 @@ class MainWindow(QtWidgets.QMainWindow):
         gl.addWidget(self.spin_poll, 2, 1)
         gl.addWidget(self.chk_newest, 3, 0, 1, 4)
         gl.addWidget(self.chk_follow, 4, 0, 1, 4)
+        self.chk_log = QtWidgets.QCheckBox("Log my interaction")
+        self.btn_logdir = QtWidgets.QPushButton("Open log folder")
+        if self._log_dir:
+            self.chk_log.setChecked(self.ilog is not None)
+            self.chk_log.setToolTip("Write clicks, settings, pan/zoom, frames shown and fits (not mouse hover) to "
+                                    f"text files in {os.path.abspath(self._log_dir)} (one folder per session)")
+            self.btn_logdir.clicked.connect(lambda: QtGui.QDesktopServices.openUrl(
+                QtCore.QUrl.fromLocalFile(self.ilog.dir if self.ilog else os.path.abspath(self._log_dir))))
+        else:
+            self.chk_log.setEnabled(False)
+            self.btn_logdir.setEnabled(False)
+            self.chk_log.setToolTip("Logging is off for this run (started with --no-log or without a log folder)")
+        gl.addWidget(self.chk_log, 5, 0, 1, 2)
+        gl.addWidget(self.btn_logdir, 5, 2, 1, 2)
         self.stack.add(Section("Experiment folder (watched)", g, name="folder"))
 
         self.tree = QtWidgets.QTreeWidget()
@@ -406,7 +424,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tree.setSortingEnabled(True)
         self._tree_cols_set = adjustable_columns(self.tree, self.settings, "tree_cols")
         self.tree.setMinimumHeight(80)
-        self.stack.add(Section("Scans", self.tree, grow=True, name="scans"), 3)
+        self.stack.add(Section("Scans", self.tree, grow=True, name="scans", scroll=False), 3)
 
         g = QtWidgets.QWidget()
         gl = QtWidgets.QGridLayout(g)
@@ -522,10 +540,9 @@ class MainWindow(QtWidgets.QMainWindow):
         pl.addWidget(self.stack, 1)
         pl.addWidget(fb)
 
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(panel)
-        dock.setWidget(scroll)
+        # no scroll area around the stack: it always fits the dock (each section scrolls itself),
+        # so the handles between sections always have room to move
+        dock.setWidget(panel)
         dock.setMinimumWidth(340)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
 
@@ -534,10 +551,7 @@ class MainWindow(QtWidgets.QMainWindow):
         rdock.setObjectName("refine")
         rdock.setFeatures(QtWidgets.QDockWidget.DockWidgetMovable | QtWidgets.QDockWidget.DockWidgetFloatable)
         self.refine_panel = RefinePanel(self)
-        rscroll = QtWidgets.QScrollArea()
-        rscroll.setWidgetResizable(True)
-        rscroll.setWidget(self.refine_panel)
-        rdock.setWidget(rscroll)
+        rdock.setWidget(self.refine_panel)
         rdock.setMinimumWidth(340)
         self.addDockWidget(Qt.LeftDockWidgetArea, rdock)
         self.tabifyDockWidget(dock, rdock)
@@ -691,6 +705,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.compare.save_pins()
         self.fitwin.save_settings()
         self.refine_panel.save_settings()
+
+    # ------------------------------------------------------------------ interaction log
+    def _start_log(self):
+        self.ilog = interlog.InteractionLog(
+            self._log_dir, header=f"xrdlive {__version__}; folder {self._log_folder_arg or '(last used)'}").install()
+
+    def _log_toggled(self, on):
+        self.settings.setValue("log_on", bool(on))
+        if on and self.ilog is None and self._log_dir:
+            self._start_log()
+            interlog.action("logging switched on")
+            self.statusBar().showMessage(f"Logging to {self.ilog.dir}", 6000)
+        elif not on and self.ilog is not None:
+            interlog.action("logging switched off")
+            self.ilog.close()
+            self.ilog = None
+            self.statusBar().showMessage("Logging off", 4000)
 
     def closeEvent(self, ev):
         self._save_settings()
@@ -1194,9 +1225,14 @@ class MainWindow(QtWidgets.QMainWindow):
     def _auto_y_full(self):
         self._auto_y()
 
-    def _auto_y(self):
+    def _auto_y(self, force=False):
+        """Fit the y range to what is shown in the visible q window.
+
+        With *Auto-fit Y* on: always. With it off (y range kept, e.g. zoomed by hand) only when the
+        scan, the intensity mode or log changes (the scale can change by 10⁵), or when the current
+        curve has left the view entirely (all its points above or all below it)."""
         self.compare.refresh()  # pinned comparison curves follow mode, log and offset
-        if self.P is None or not self.chk_autoy.isChecked():
+        if self.P is None:
             return
         q = self.scan.q
         x0, x1 = self.vb1.viewRange()[0]
@@ -1204,6 +1240,21 @@ class MainWindow(QtWidgets.QMainWindow):
         if m.sum() < 2:
             return
         cur, cur_bg = self._current()
+        ykey = (self.scan.key, self.mode_key(), self.chk_log1d.isChecked())
+        if not self.chk_autoy.isChecked() and not force:
+            if ykey != self._yfit_key:
+                force = True
+            else:
+                yc = self._y(cur[m])
+                yc = yc[np.isfinite(yc)]
+                y0, y1 = self.vb1.viewRange()[1]
+                if yc.size and (yc.min() > y1 or yc.max() < y0):
+                    force = True
+                    self.statusBar().showMessage("The curve had left the view: y range refitted "
+                                                 "(tick Auto-fit Y to follow every frame)", 4000)
+            if not force:
+                return
+        self._yfit_key = ykey
         ys = [self._y(cur[m])] if self.curve.isVisible() else []
         ys += self.compare.y_in_window(x0, x1)
         if self.chk_ref.isChecked():
@@ -1407,6 +1458,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _click_main(self, ev):
         if ev.double() and self.scan is not None and self.vb1.sceneBoundingRect().contains(ev.scenePos()):
             self._reset_x()
+            self._auto_y(force=True)
 
     def _reset_x(self):
         q = self.scan.q

@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.12.1** (2026-12-04)
+Version covered: **0.13.0** (2026-12-04)
 
 ---
 
@@ -78,6 +78,11 @@ every q-zoom/pan as min…max (+4 % padding) of the displayed curve(s) **inside 
 visible q window only**. Invariant: *the displayed curve of the current frame is
 never outside the plot in the visible q window* (checked in `tools/smoke_test.py`
 for every frame × every intensity mode).
+With *Auto-fit Y* off, the y range is kept (e.g. zoomed by hand) but refitted once when the scan, the
+intensity mode (background, normalization, its range) or log changes, and when the current curve has
+left the view entirely (all its points in the q window above or all below it; status-bar note).
+Invariant: *the current curve never disappears from the plot*, also with *Auto-fit Y* off
+(`tools/yrange_test.py`: 8 modes × frames). Double-click in the pattern resets q and refits y.
 
 **B8 — Intensity modes.** Two independent choices, applied to the pattern, the heatmap, pinned
 frames (B15), auto-Y and export. All 8 combinations work.
@@ -94,7 +99,8 @@ frames (B15), auto-Y and export. All 8 combinations work.
   points at each end), so background drift does not count; with SNIP subtraction no extra baseline is
   used. Frames where the peak is ≤ 0 are not normalized but shown as gaps (NaN); the status bar says
   how many. The chosen peak is then 1 in every frame and pin.
-* *Peak q range*: two spin boxes, the shaded blue region in the pattern (drag it or its edges; shown
+* *Peak q range*: two spin boxes, the shaded blue region in the pattern (drag it or its edges, drawn
+  3 px wide and grabbed within ≈ ±11 px; shown
   when normalizing to a peak or when the trace is on), and *= view* (visible q window). Changing it
   recomputes when the drag ends.
 * *Peak trace next to heatmap*: a narrow plot right of the heatmap, frames linked to the heatmap,
@@ -155,14 +161,22 @@ Clicking a section header collapses it to the header (▸) or opens it again (�
 between two sections sets their heights. Height freed by collapsing goes to the open sections that grow
 (scan list, pin list); a re-opened section gets back at least its natural height. The scan list and
 the pin list fill the height of their sections, so a taller *Compare frames* section shows more pins.
-Collapsed sections and heights are remembered (QSettings `side_split_sizes`, `side_split_closed`). When
-the panel is shorter than all open sections need, it scrolls.
+Every section can be made as small as its header + ≈ 44 px: its contents then scroll inside the
+section, so the stack always fits the dock (no scrolling of the whole panel) and the handles always
+have room to move. Default heights (until the user moves a handle or collapses a section): natural
+height for *Experiment folder*, *Display*, *Reference phases*; the rest to *Scans* and *Compare frames*,
+each at least max(150 px, 22 % of the panel); in a short dock the fixed sections are shrunk first.
+Collapsed sections and heights are remembered (QSettings `side_panel_sizes`, `side_panel_closed`; the
+layouts of 0.12.x are not reused).
 The *Refinement (rietx)* tab works the same way with two sections, *Instrument* and *Le Bail fit of
-the current frame*; their text boxes fill the section height (QSettings `refine_split_*`).
+the current frame*; their text boxes fill the section height (QSettings `refine_panel_*`).
 
 **B18 — Interaction log.** `python -m xrdlive` logs what the user does to text files in
 `logs/<YYYY-MM-DD_HHMMSS>/` next to the program (`--log-dir D` elsewhere, `--no-log` off; `logs/` is not
-in the repository). Lines are `date time.ms <TAB> what <TAB> details…`, one file per stream and day:
+in the repository). *Log my interaction* in *Experiment folder* switches it off and on while running
+(remembered, QSettings `log_on`; switching on starts a new session folder); *Open log folder* opens it.
+With `--no-log` both are disabled. Lines are `date time.ms <TAB> what <TAB> details…`, one file per
+stream and day:
 * `actions_<date>.log`: session start (version, folder, Python, OS) and end; every click (buttons, check
   boxes with on/off, section headers), value set in a combo / spin box / text field, menu entry, tab,
   keyboard shortcut, pin list tick and double-click; folder watched; scans found / new / opened / loaded
@@ -241,7 +255,8 @@ separate window. It stays alive when closed, so automatic fits continue in the b
   peak …", "peak narrower than 3 points (noise?)", "peak centre outside the range", "too few points").
   Fits that are not ok are greyed in the table and left out of the plots unless *also failed /
   insignificant fits* is ticked (hollow symbols).
-* **q range.** Two fields (typed), synced with an orange region in the pattern (drag it or its edges);
+* **q range.** Two fields (typed), synced with an orange region in the pattern (drag it or its edges,
+  3 px wide, grabbed within ≈ ±11 px);
   *= view* takes the visible q window, *= norm. range* copies the B8 peak range. The region is shown
   while the window is open.
 * **Data fitted.** *raw intensity (averaged frames)* (default: the gap-filled mean of the frames, as
@@ -390,7 +405,8 @@ Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xrayl
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
 | Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans, slider on its own line, pins of the last session: prompt, Load, Not now) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
 | Scan list columns B3 (No. column, resize/move/hide/sort, kept over polls and restarts) and peak fit B16 (range typed and dragged, current-frame overlay in raw / displayed modes, pins, frames of all scans with a window, end-point count, automatic fit of a new scan, plots with error bars vs scan number, go-to, table sorting, export, settings) | `python tools/fit_test.py <folder with ≥ 2 scans> [q0 q1 scan-no]` |
-| Side panel sections B17 (collapse, heights, pin list grows, Refinement tab sections, remembered) and reference-line width / hkl label size B10 | `python tools/layout_test.py <scan.zip or folder> [screenshot.png]` |
-| Interaction log B18 (all four streams, no hover, session folder, earlier sessions gzipped, end line, cost per line) | `python tools/log_test.py <scan.zip>` |
+| Side panel sections B17 (default heights, fits a short dock, handles move, collapse, pin list grows, Refinement tab sections, remembered), thick region edges and reference-line width / hkl label size B10 | `python tools/layout_test.py <scan.zip or folder> [screenshot.png]` |
+| Y range B7 with Auto-fit Y on and off (8 modes × frames: the curve never leaves the view) | `python tools/yrange_test.py <scan.zip>` |
+| Interaction log B18 (all four streams, no hover, session folder, earlier sessions gzipped, end line, cost per line, switching off / on in the GUI) | `python tools/log_test.py <scan.zip>` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |

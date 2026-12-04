@@ -4,6 +4,40 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-04 — v0.13.0: side panel fits the dock, pattern stays in view, thick region edges, log switch
+
+**Reports from the beamline (photo of 0.12.1).** Only two scans visible in the scan list and the
+section handles did nothing; the pattern drifted out of view when walking through frames ("since the
+normalization"); the blue / orange range edges are hard to grab; logging needs an off switch.
+
+**Findings and decisions.**
+* *Side panel.* The stack sat in a scroll area; on that screen the open sections needed more than the
+  dock height, so every section was at its minimum, the panel scrolled and the handles had no slack.
+  Now each section scrolls its own contents (minimum header + 44 px), the dock has no outer scroll
+  area, so the stack always fits and handles always move. Default heights give *Scans* and *Compare
+  frames* ≥ max(150 px, 22 %) each, shrinking the fixed sections first; they follow the window size
+  until the user sets heights. Settings keys renamed (`side_panel_*`, `refine_panel_*`) so the cramped
+  0.12 layouts are not restored. Section contents scroll horizontally when wider than the dock.
+* *Pattern out of view.* In the photo *Auto-fit Y* was off. Reproduced on scan 0181: with it off the
+  y range never changed, so after switching normalization or background (scale changes up to 10⁵) the
+  curve was entirely outside (0 % of points in view), and raw intensities can walk out over the frames.
+  With *Auto-fit Y* on all 8 modes were fine. Now, with it off, y is refitted when the scan / mode / log
+  changes or the curve has left the view entirely; a hand zoom on part of the curve is kept.
+  Double-click in the pattern also refits y.
+* *Region edges.* `widgets.thick_edges`: 3 px edges (5 px hovered), mouse area ≈ ±11 px (pyqtgraph sizes
+  an InfiniteLine's mouse area from its marker size; set without drawing a marker), resize cursor.
+* *Logging switch.* *Log my interaction* + *Open log folder* in *Experiment folder*; off closes the
+  session (last line "logging switched off"), on starts a new session folder; remembered.
+
+**Tests.** New `tools/yrange_test.py`: Auto-Y on ≥ 1.00 of the curve in view in all modes; off: the
+least fraction in view is 0.09–0.99 (was 0.00). `layout_test.py`: default Scans 184 px / Compare 183 px
+(window 1000 px), panel fits the dock, handle moves +80 px in a 650 px window with all sections open,
+region edges 3 px / ±11 px. `log_test.py`: off/on switching, nothing logged while off, remembered.
+Unit (22), smoke, live, compare, fit, refine GUI pass; `python -m xrdlive` starts and logs. Not checked
+on a real screen.
+
+---
+
 ## 2026-12-04 — v0.12.1: Refinement tab sections collapsible
 
 **Request.** Make the Refinement (rietx) tab collapsible like the Data & display panel.

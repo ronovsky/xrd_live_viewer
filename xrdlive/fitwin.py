@@ -20,7 +20,7 @@ from PySide6.QtCore import Qt
 from . import interlog
 from .compare import PALETTE, FrameFetcher, Pinned, parse_frames, scan_filter, scan_no
 from .peakfit import PeakFit, fit_gaussian
-from .widgets import SORT_ROLE, SortTableItem, adjustable_columns, fit_columns, save_columns
+from .widgets import SORT_ROLE, SortTableItem, adjustable_columns, fit_columns, save_columns, thick_edges
 
 MAX_TARGETS = 3000
 FIT_ON = ("raw intensity (averaged frames)", "as displayed (background, normalization)")
@@ -227,6 +227,7 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
         self.region = pg.LinearRegionItem((self.spin_q0.value(), self.spin_q1.value()), orientation="vertical",
                                           brush=pg.mkBrush(255, 140, 0, 40), pen=pg.mkPen("#e07000", width=1.2))
         self.region.setZValue(-4)
+        thick_edges(self.region, "#e07000")
         self.region.setToolTip("Peak-fit q range: drag it or its edges")
         self.region.setVisible(False)
         win.p1.addItem(self.region, ignoreBounds=True)

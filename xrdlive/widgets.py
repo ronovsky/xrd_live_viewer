@@ -113,14 +113,20 @@ class Section(QtWidgets.QWidget):
     """A titled panel that collapses to its header when the header is clicked.
 
     Meant to sit in a SectionStack (a vertical splitter), where its height is set by dragging the
-    handle below it. `grow` bodies (lists, tables) take extra height; others keep their natural
+    handle below it. The body sits in its own scroll area (unless `scroll=False`, for bodies that
+    scroll themselves, like lists), so a section can be made smaller than its contents and the stack
+    always fits its dock. `grow` bodies (lists, tables) take extra height; others keep their natural
     height and leave the extra space empty below.
     """
 
-    def __init__(self, title: str, body: QtWidgets.QWidget, grow: bool = False, name: str = ""):
+    MIN_BODY = 44   # px of body a section can be shrunk to
+
+    def __init__(self, title: str, body: QtWidgets.QWidget, grow: bool = False, name: str = "",
+                 scroll: bool = True):
         super().__init__()
         self.name = name or title
         self.body = body
+        self.grow = grow
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(1)
@@ -134,11 +140,29 @@ class Section(QtWidgets.QWidget):
         self.btn.setStyleSheet("QToolButton { border: none; font-weight: 600; text-align: left; }")
         self.btn.setToolTip("Click to collapse / expand; drag the handle below a panel to change its height")
         lay.addWidget(self.btn)
-        lay.addWidget(body, 1 if grow else 0)
+        inner = body
         if not grow:
-            lay.addStretch(1)
+            inner = QtWidgets.QWidget()
+            il = QtWidgets.QVBoxLayout(inner)
+            il.setContentsMargins(0, 0, 0, 0)
+            il.addWidget(body)
+            il.addStretch(1)
+        if scroll:
+            sa = QtWidgets.QScrollArea()
+            sa.setWidgetResizable(True)
+            sa.setFrameShape(QtWidgets.QFrame.NoFrame)
+            sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            sa.setWidget(inner)
+            sa.setMinimumHeight(self.MIN_BODY)
+            inner = sa
+        self.content = inner
+        lay.addWidget(inner, 1)
         self.btn.toggled.connect(self.set_expanded)
         self.on_toggle = None   # callback(section, expanded) set by SectionStack
+
+    def natural_height(self) -> int:
+        """Height that shows the whole body without scrolling."""
+        return self.header_height() + self.body.sizeHint().height() + 4
 
     def header_height(self) -> int:
         return self.btn.sizeHint().height() + 2
@@ -152,7 +176,7 @@ class Section(QtWidgets.QWidget):
             self.btn.setChecked(on)   # re-enters through toggled
             return
         self.btn.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
-        self.body.setVisible(on)
+        self.content.setVisible(on)
         self.setMaximumHeight(QWIDGETSIZE_MAX if on else self.header_height())
         if self.on_toggle:
             self.on_toggle(self, on)
@@ -173,6 +197,8 @@ class SectionStack(QtWidgets.QSplitter):
                            "border-radius: 1px; }")
         self.sections = []
         self._restoring = False
+        self._defaults_pending = False   # follow default_sizes() until the user sets heights
+        self.splitterMoved.connect(lambda *_: setattr(self, "_defaults_pending", False))
 
     def add(self, sec, stretch: int = 0):
         sec.on_toggle = self._toggled
@@ -193,9 +219,15 @@ class SectionStack(QtWidgets.QSplitter):
             out.append(k)
         return sorted(out, key=lambda k: -getattr(self.widget(k), "_stretch", 0))
 
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if self._defaults_pending and self.height() > 100:
+            self.default_sizes()
+
     def _toggled(self, sec, on):
         if self._restoring:
             return
+        self._defaults_pending = False
         i = self.indexOf(sec)
         sizes = self.sizes()
         if not on:
@@ -209,7 +241,7 @@ class SectionStack(QtWidgets.QSplitter):
             self.setSizes(sizes)
             return
         # give the re-opened section its natural height, taken from the tallest open sections
-        want = max(sec.sizeHint().height(), sec.minimumSizeHint().height())
+        want = sec.natural_height() if not sec.grow else max(sec.natural_height() // 2, 150)
         need = want - sizes[i]
         for k in sorted(self._takers(sec), key=lambda k: -sizes[k]):
             if need <= 0:
@@ -221,9 +253,41 @@ class SectionStack(QtWidgets.QSplitter):
             need -= take
         self.setSizes(sizes)
 
+    def default_sizes(self):
+        """Natural height for the fixed sections, the rest to the growing ones (by stretch, each at
+        least max(150 px, 22 % of the stack)); if that does not fit, the fixed sections are shrunk
+        (they scroll)."""
+        h = self.height()
+        ws = [self.widget(k) for k in range(self.count())]
+        nat = []
+        for w in ws:
+            if isinstance(w, Section) and not w.is_expanded():
+                nat.append(w.header_height())
+            elif isinstance(w, Section) and w.grow:
+                nat.append(None)
+            else:
+                nat.append(w.natural_height() if isinstance(w, Section) else w.sizeHint().height())
+        grow = [k for k, v in enumerate(nat) if v is None]
+        fixed = sum(v for v in nat if v is not None)
+        need = max(150, int(0.22 * h)) * len(grow)
+        if fixed + need > h and fixed > 0:
+            # shrink the open fixed sections proportionally (not below their minimum)
+            scale = max(0.0, (h - need)) / fixed
+            for k, v in enumerate(nat):
+                if v is not None and isinstance(ws[k], Section) and ws[k].is_expanded():
+                    nat[k] = max(ws[k].minimumSizeHint().height(), int(v * scale))
+            fixed = sum(v for v in nat if v is not None)
+        rest = max(0, h - fixed)
+        tot = sum(max(1, getattr(ws[k], "_stretch", 1)) for k in grow) or 1
+        for k in grow:
+            nat[k] = rest * max(1, getattr(ws[k], "_stretch", 1)) // tot
+        self.setSizes(nat)
+
     def restore(self):
-        """Re-apply the stored collapsed sections and heights (again once the window is laid out)."""
+        """Re-apply the stored collapsed sections and heights (again once the window is laid out);
+        without stored heights, default_sizes() once the window is laid out."""
         import json
+        from PySide6.QtCore import QTimer
         try:
             closed = set(json.loads(self.settings.value(self.key + "_closed", "[]", str)))
         except Exception:
@@ -239,12 +303,32 @@ class SectionStack(QtWidgets.QSplitter):
         finally:
             self._restoring = False
         if len(sizes) == self.count():
-            from PySide6.QtCore import QTimer
             self.setSizes(sizes)
             QTimer.singleShot(0, lambda: self.setSizes(sizes))
+        else:
+            self._defaults_pending = True
+            QTimer.singleShot(0, self.default_sizes)
 
     def save(self):
         import json
         self.settings.setValue(self.key + "_sizes", json.dumps(self.sizes()))
         self.settings.setValue(self.key + "_closed",
                                json.dumps([s.name for s in self.sections if not s.is_expanded()]))
+
+
+def thick_edges(region, color, width: float = 3.0, grab_px: float = 8.0):
+    """Make the edges of a pyqtgraph LinearRegionItem thick and easy to grab.
+
+    The edge lines are drawn `width` px wide (+2 px while hovered) and react to the mouse within
+    about grab_px + width/2 px on either side. pyqtgraph sizes an InfiniteLine's mouse area from its
+    largest marker; we set that size without drawing a marker.
+    """
+    import pyqtgraph as pg
+    for ln in region.lines:
+        ln.setPen(pg.mkPen(color, width=width))
+        ln.setHoverPen(pg.mkPen(color, width=width + 2))
+        ln._maxMarkerSize = float(grab_px)
+        ln.prepareGeometryChange()
+        ln._boundingRect = None
+        ln.setCursor(Qt.SizeHorCursor if ln.angle == 90 else Qt.SizeVerCursor)
+    return region

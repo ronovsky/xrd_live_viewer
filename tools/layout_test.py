@@ -56,6 +56,10 @@ def main():
     names = [s.name for s in st.sections]
     check(names == ["folder", "scans", "display", "compare", "phases"], f"sections {names}")
     sec = {s.name: s for s in st.sections}
+    print("     default sizes:", dict(zip([x.name for x in st.sections], st.sizes())))
+    check(sec["scans"].height() >= 150 and sec["compare"].height() >= 150,
+          f"default layout: Scans {sec['scans'].height()} px, Compare {sec['compare'].height()} px")
+    check(st.height() <= w.dock_controls.widget().height(), "default layout fits the dock (no outer scrolling)")
 
     # --- collapse / expand
     h_disp = sec["display"].height()
@@ -119,6 +123,43 @@ def main():
     check(t1 > t0 + 50, f"Le Bail result box takes the freed height ({t0} → {t1} px)")
     w.dock_controls.raise_()
     settle(app)
+
+    # --- range regions: thick edges with a wide mouse area
+    for nm, reg in (("peak (blue)", w.pk_region), ("fit (orange)", w.fitwin.region)):
+        reg.setVisible(True)
+        settle(app)
+        ln = reg.lines[0]
+        px = ln.pixelVectors()[1].x() if ln.pixelVectors()[1] is not None else 0
+        br = ln.boundingRect()
+        half = abs(br.height()) / 2 / max(abs(ln.pixelVectors()[1].y()), 1e-12) if ln.pixelVectors()[1] is not None else 0
+        check(ln.pen.widthF() >= 3 and half >= 9, f"{nm} region edges {ln.pen.widthF():g} px, grab ±{half:.0f} px")
+    w.fitwin.region.setVisible(False)
+    w.pk_region.setVisible(False)
+
+    # --- the stack fits a short dock; handles still move
+    w.resize(1500, 650)
+    settle(app, 20)
+    dock_h = w.dock_controls.widget().height()
+    check(st.height() <= dock_h, f"side panel fits the dock at 650 px window ({st.height()} ≤ {dock_h})")
+    for x in st.sections:          # all open: the cramped case of the beamline screen
+        if not x.is_expanded():
+            x.btn.click()
+    settle(app)
+    print("     sizes in a short dock, all open:", dict(zip([x.name for x in st.sections], st.sizes())))
+    before = sec["scans"].height()
+    sizes = st.sizes()
+    i = st.indexOf(sec["scans"])
+    j = max((k for k in range(len(sizes)) if k != i), key=lambda k: sizes[k] - st.widget(k).minimumSizeHint().height())
+    sizes[i] += 80
+    sizes[j] -= 80
+    st.setSizes(sizes)
+    settle(app)
+    check(sec["scans"].height() >= before + 60, f"handle moves with all sections open in a short dock "
+                                                 f"(Scans {before} → {sec['scans'].height()} px)")
+    sec["folder"].btn.click()
+    sec["phases"].btn.click()
+    w.resize(1500, 1000)
+    settle(app, 20)
 
     # --- reference lines: width and label size
     w._draw_phases()
