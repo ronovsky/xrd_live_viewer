@@ -4,6 +4,40 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-04 — v0.9.0: normalization to a peak in a q range, peak trace
+
+**Feedback (user's colleague).** Normalizing to the scan median is dominated by Ti; add normalization
+to the maximum of a peak in a chosen range, to follow the evolution at one place.
+
+**Design (agreed with the user).**
+* The 4 fixed intensity modes became two choices: *Background* (none / SNIP) × *Normalize* (none /
+  median / peak height in q range / peak area in q range). Old settings are converted.
+* Peak height without SNIP is taken above a straight baseline through the range ends (mean of ≤ 3
+  points per end): otherwise the drifting background would be normalized away together with the peak.
+  With SNIP the background is already gone, so no baseline. Area integrates the same net signal
+  (trapezoid) and is the more robust choice for weak peaks.
+* Frames without the peak (≤ 0) become gaps instead of being divided by ~0; the status bar counts them.
+* The range is a draggable region in the pattern, synced with two spin boxes and *= view*; recompute
+  on drag end only.
+* Bonus (agreed): a peak trace plot between heatmap and colour bar, y linked to the heatmap, showing
+  height/area before normalization with a marker for the current frame.
+* One processing path: `processing.norm_factors` / `peak_measure` serve the heatmap, the current
+  (averaged) frame, the pins and the refinement overlay (which is now drawn with any normalization,
+  divided by the same factor).
+
+**Tests.**
+* New unit test `test_peak_normalization` (sloping background + Gaussian: height, area, no-peak gap,
+  1-D input, range order, out-of-range); 20 pass in both venvs.
+* `compare_test.py` (40 checks pass): auto-Y in all 8 modes; with ÷ peak height the peak is 1 in the
+  current frame, every pin and every heatmap row; bg + ÷ area gives area 1; dragging the region sets
+  the range; trace = area per frame before normalization; range and trace hide when off.
+* `smoke_test.py` over all 8 modes on scan 0181 (range 4.40–4.65, Pt/Ir 220): 0 frames outside the
+  y-window, ≤ 2.1 ms/frame; 23 of 101 frames have no net peak there with SNIP (shown as gaps).
+* Refinement GUI and live tests pass. A pyqtgraph all-NaN warning from gap rows and a nanmean warning
+  from masked bins in the fit are silenced.
+
+---
+
 ## 2026-12-04 — v0.8.0: averaging is a setting of the shown frame
 
 **Feedback (user's colleague).** The single current frame was always drawn over the averaged pin of

@@ -21,6 +21,7 @@ from xrdlive.compare import ApplyDialog, scan_no  # noqa: E402
 from xrdlive.gui import MainWindow  # noqa: E402
 
 warnings = []
+MODES = [(bg, n) for bg in (False, True) for n in range(4)]  # background × normalization
 
 
 def handler(mode, ctx, msg):
@@ -78,16 +79,47 @@ def main():
 
     w.vb1.setXRange(2.0, 6.0, padding=0)
     bad = 0
-    for mode in range(4):
-        w.cmb_mode.setCurrentIndex(mode)
+    w.spin_pk0.setValue(2.6)
+    w.spin_pk1.setValue(2.9)
+    for bgm, nrm in MODES:
+        w.set_mode(bgm, nrm)
         app.processEvents()
         y0, y1 = w.vb1.viewRange()[1]
         for yy in cp.y_in_window(2.0, 6.0) + [w._y(w._current()[0][(w.scan.q >= 2) & (w.scan.q <= 6)])]:
             yy = yy[np.isfinite(yy)]
             if yy.size and (yy.min() < y0 - 1e-9 or yy.max() > y1 + 1e-9):
                 bad += 1
-    check(bad == 0, "auto-Y keeps all pinned curves and the current frame visible in every mode")
-    w.cmb_mode.setCurrentIndex(0)
+    check(bad == 0, "auto-Y keeps all pinned curves and the current frame visible in all 8 modes")
+
+    # ---- normalization to a peak in a q range
+    pr = (2.6, 2.9)
+    w.set_mode(False, proc.N_PEAK)
+    app.processEvents()
+    qs = w.scan.q
+    hcur = proc.peak_measure(qs, w._current()[0], *pr, proc.N_PEAK, baseline=True)
+    hpins = [proc.peak_measure(p.q, cp.processed(p), *pr, proc.N_PEAK, baseline=True) for p, _ in cp._shown()]
+    hrows = proc.peak_measure(qs, w.P, *pr, proc.N_PEAK, baseline=True)
+    check(abs(hcur - 1) < 1e-6 and all(abs(h - 1) < 1e-6 for h in hpins if np.isfinite(h))
+          and np.nanmax(np.abs(hrows - 1)) < 1e-6,
+          f"peak height in q {pr[0]}-{pr[1]} = 1 for current frame, {len(hpins)} pins and every heatmap row")
+    check(w.pk_region.isVisible() and "peak height" in w.mode_text(), f"range shown; y label '{w.mode_text()}'")
+    w.set_mode(True, proc.N_AREA)
+    app.processEvents()
+    acur = proc.peak_measure(qs, w._current()[0], *pr, proc.N_AREA, baseline=False)
+    check(abs(acur - 1) < 1e-6 or not np.isfinite(acur), f"bg-subtracted, ÷ peak area: area = {acur:.6g}")
+    w.pk_region.setRegion((2.65, 2.95))
+    w.pk_region.sigRegionChangeFinished.emit(w.pk_region)
+    app.processEvents()
+    check(abs(w.spin_pk0.value() - 2.65) < 1e-3 and abs(w.spin_pk1.value() - 2.95) < 1e-3
+          and w.mode_key()[3] == w.pk_range(), "dragging the region sets the range and recomputes")
+    w.chk_trace.setChecked(True)
+    app.processEvents()
+    ref = proc.peak_measure(qs, w._filled() - w._background(w._filled()), 2.65, 2.95, proc.N_AREA, baseline=False)
+    check(w.tw.isVisible() and w.trace_vals is not None and len(w.trace_vals) == w.scan.n_frames
+          and np.allclose(w.trace_vals, ref, equal_nan=True), "peak trace = area per frame before normalization")
+    w.chk_trace.setChecked(False)
+    w.set_mode(False, 0)
+    check(not w.pk_region.isVisible() and not w.tw.isVisible(), "range and trace hidden without peak normalization")
     cp.spin_off.setValue(0.5)
     app.processEvents()
     ys = [np.nanmedian(y) for y in cp.y_in_window(2.0, 6.0)]
@@ -121,8 +153,10 @@ def main():
     check(w.avg_range() == (lo, hi) and np.allclose(ycur, F[lo:hi + 1].mean(axis=0), equal_nan=True),
           f"current curve = average of frames {lo}-{hi}")
     check(w.avg_band.isVisible() and f"avg {lo}" in w.lbl_frame.text(), "heatmap band and frame label show the window")
-    for mode in range(4):
-        w.cmb_mode.setCurrentIndex(mode)
+    w.spin_pk0.setValue(2.6)
+    w.spin_pk1.setValue(2.9)
+    for bgm, nrm in MODES:
+        w.set_mode(bgm, nrm)
         app.processEvents()
         y0, y1 = w.vb1.viewRange()[1]
         yy = w._y(w._current()[0][(w.scan.q >= 2) & (w.scan.q <= 6)])
@@ -130,7 +164,7 @@ def main():
         if yy.size and (yy.min() < y0 - 1e-9 or yy.max() > y1 + 1e-9):
             bad += 1
     check(bad == 0, "auto-Y follows the averaged curve in every mode")
-    w.cmb_mode.setCurrentIndex(0)
+    w.set_mode(False, 0)
     k0 = w.scan.key
     w.set_frame(min(n - 1, f0 + 1))
     cp.pin_current()

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import warnings
 from collections import OrderedDict
 from typing import Dict, Optional
 
@@ -266,6 +267,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.curve_bg = self.p1.plot(pen=pg.mkPen((230, 120, 0), width=1, style=Qt.DashLine))
         self.curve = self.p1.plot(pen=pg.mkPen((20, 20, 20), width=1.3))
         self.curve.setZValue(10)
+        self.pk_region = pg.LinearRegionItem((2.0, 2.2), orientation="vertical", movable=True,
+                                             brush=pg.mkBrush(0, 150, 255, 35), pen=pg.mkPen((0, 120, 220), width=1),
+                                             hoverBrush=pg.mkBrush(0, 150, 255, 60))
+        self.pk_region.setZValue(-5)
+        self.pk_region.setVisible(False)
+        self.pk_region.setToolTip("Peak q range for normalization / peak trace: drag it or its edges")
+        self.p1.addItem(self.pk_region, ignoreBounds=True)
+        self._pk_sync = False
         left.addWidget(self.pw)
 
         self.sw = pg.PlotWidget()
@@ -307,7 +316,25 @@ class MainWindow(QtWidgets.QMainWindow):
             self.hist.gradient.loadPreset("viridis")
         except Exception:
             self.img.setColorMap(pg.colormap.get("viridis"))
+        self.tw = pg.PlotWidget()
+        self.p4 = self.tw.getPlotItem()
+        self.p4.hideAxis("left")
+        self.p4.setLabel("bottom", "peak")
+        self.p4.setMenuEnabled(False)
+        self.p4.hideButtons()
+        self.p4.showGrid(x=True, y=False, alpha=0.2)
+        self.vb4 = self.p4.getViewBox()
+        self.vb4.invertY(True)
+        self.vb4.setMouseEnabled(x=False, y=False)
+        self.p4.setYLink(self.p3)
+        self.tw.setFixedWidth(130)
+        self.tw.setVisible(False)
+        self.curve_trace = self.p4.plot(pen=pg.mkPen((0, 110, 200), width=1.3), connect="finite")
+        self.trace_line = pg.InfiniteLine(angle=0, movable=False, pen=pg.mkPen((255, 40, 40), width=1.2))
+        self.p4.addItem(self.trace_line, ignoreBounds=True)
+        self.trace_vals = None
         hl.addWidget(self.hw, 1)
+        hl.addWidget(self.tw)
         hl.addWidget(self.hist)
         self.split.addWidget(right)
         self.split.setStretchFactor(0, 3)
@@ -356,8 +383,24 @@ class MainWindow(QtWidgets.QMainWindow):
 
         g = QtWidgets.QGroupBox("Display")
         gl = QtWidgets.QGridLayout(g)
-        self.cmb_mode = QtWidgets.QComboBox()
-        self.cmb_mode.addItems(proc.MODES)
+        self.cmb_bg = QtWidgets.QComboBox()
+        self.cmb_bg.addItems(proc.BG_MODES)
+        self.cmb_bg.setToolTip("Background: none, or subtract the SNIP background (window below)")
+        self.cmb_norm = QtWidgets.QComboBox()
+        self.cmb_norm.addItems(proc.NORMS)
+        self.cmb_norm.setToolTip("Divide each frame by its median, or by the height / area of the peak in the "
+                                 "q range below (drag the shaded region in the pattern). Without background "
+                                 "subtraction the peak is measured above a straight line joining the ends "
+                                 "of the range.")
+        self.spin_pk0 = QtWidgets.QDoubleSpinBox(minimum=0.0, maximum=60.0, value=2.0, decimals=3,
+                                                 singleStep=0.01, suffix=" Å⁻¹")
+        self.spin_pk1 = QtWidgets.QDoubleSpinBox(minimum=0.0, maximum=60.0, value=2.2, decimals=3,
+                                                 singleStep=0.01, suffix=" Å⁻¹")
+        self.btn_pk_view = QtWidgets.QPushButton("= view")
+        self.btn_pk_view.setToolTip("Use the visible q window as the peak range")
+        self.chk_trace = QtWidgets.QCheckBox("Peak trace next to heatmap")
+        self.chk_trace.setToolTip("Height (or area) of the peak in the q range against frame, before "
+                                  "normalization")
         self.spin_bgwin = QtWidgets.QDoubleSpinBox(minimum=0.02, maximum=5, value=0.40, singleStep=0.05,
                                                    decimals=2, suffix=" Å⁻¹")
         self.spin_bgwin.setToolTip("SNIP window: features broader than this are treated as background")
@@ -369,16 +412,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chk_showbg = QtWidgets.QCheckBox("Show SNIP background")
         self.chk_ref = QtWidgets.QCheckBox("Overlay frame")
         self.spin_ref = QtWidgets.QSpinBox(minimum=0, maximum=0)
-        gl.addWidget(QtWidgets.QLabel("Intensity"), 0, 0)
-        gl.addWidget(self.cmb_mode, 0, 1, 1, 2)
+        gl.addWidget(QtWidgets.QLabel("Background"), 0, 0)
+        gl.addWidget(self.cmb_bg, 0, 1, 1, 2)
         gl.addWidget(QtWidgets.QLabel("Bg window"), 1, 0)
         gl.addWidget(self.spin_bgwin, 1, 1)
-        gl.addWidget(self.chk_autoy, 2, 0, 1, 3)
-        gl.addWidget(self.chk_log1d, 3, 0, 1, 2)
-        gl.addWidget(self.chk_loghm, 3, 2)
-        gl.addWidget(self.chk_showbg, 4, 0, 1, 3)
-        gl.addWidget(self.chk_ref, 5, 0)
-        gl.addWidget(self.spin_ref, 5, 1)
+        gl.addWidget(QtWidgets.QLabel("Normalize"), 2, 0)
+        gl.addWidget(self.cmb_norm, 2, 1, 1, 2)
+        gl.addWidget(QtWidgets.QLabel("Peak q range"), 3, 0)
+        gl.addWidget(self.spin_pk0, 3, 1)
+        gl.addWidget(self.spin_pk1, 3, 2)
+        gl.addWidget(self.btn_pk_view, 4, 2)
+        gl.addWidget(self.chk_trace, 4, 0, 1, 2)
+        gl.addWidget(self.chk_autoy, 5, 0, 1, 3)
+        gl.addWidget(self.chk_log1d, 6, 0, 1, 2)
+        gl.addWidget(self.chk_loghm, 6, 2)
+        gl.addWidget(self.chk_showbg, 7, 0, 1, 3)
+        gl.addWidget(self.chk_ref, 8, 0)
+        gl.addWidget(self.spin_ref, 8, 1)
         pl.addWidget(g)
 
         self.compare = ComparePanel(self)
@@ -451,7 +501,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spin_depth.valueChanged.connect(self._configure_backend)
         self.spin_poll.valueChanged.connect(self._configure_backend)
         self.tree.itemSelectionChanged.connect(self._tree_selected)
-        self.cmb_mode.currentIndexChanged.connect(lambda *_: self._recompute(reset_levels=True))
+        self.cmb_bg.currentIndexChanged.connect(lambda *_: self._recompute(reset_levels=True))
+        self.cmb_norm.currentIndexChanged.connect(lambda *_: self._norm_changed())
+        self.spin_pk0.valueChanged.connect(lambda *_: self._pk_spins_changed())
+        self.spin_pk1.valueChanged.connect(lambda *_: self._pk_spins_changed())
+        self.pk_region.sigRegionChanged.connect(self._pk_region_moved)
+        self.pk_region.sigRegionChangeFinished.connect(lambda *_: self._pk_changed())
+        self.btn_pk_view.clicked.connect(self._pk_from_view)
+        self.chk_trace.toggled.connect(lambda *_: self._norm_changed())
         self.spin_bgwin.valueChanged.connect(lambda *_: self._recompute(reset_levels=True))
         self.chk_loghm.toggled.connect(lambda *_: self._update_heatmap(reset_levels=True))
         self.chk_log1d.toggled.connect(lambda *_: self._show_frame())
@@ -490,7 +547,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spin_poll.setValue(poll_s if poll_s is not None else float(s.value("poll", 3.0)))
         self.chk_newest.setChecked(s.value("newest", True, bool))
         self.chk_follow.setChecked(s.value("follow", False, bool))
-        self.cmb_mode.setCurrentIndex(int(s.value("mode", 0)))
+        if s.value("norm") is not None:
+            self.cmb_bg.setCurrentIndex(int(s.value("bgmode", 0)))
+            self.cmb_norm.setCurrentIndex(int(s.value("norm", 0)))
+        else:  # settings of versions before 0.9: one combined mode
+            old = int(s.value("mode", 0))
+            self.cmb_bg.setCurrentIndex(1 if old in (2, 3) else 0)
+            self.cmb_norm.setCurrentIndex(proc.N_MEDIAN if old in (1, 3) else proc.N_NONE)
+        self.spin_pk0.setValue(float(s.value("pk0", 2.0)))
+        self.spin_pk1.setValue(float(s.value("pk1", 2.2)))
+        self.chk_trace.setChecked(s.value("trace", False, bool))
         self.spin_bgwin.setValue(float(s.value("bgwin", 0.40)))
         self.chk_autoy.setChecked(s.value("autoy", True, bool))
         self.chk_log1d.setChecked(s.value("log1d", False, bool))
@@ -524,7 +590,11 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("poll", self.spin_poll.value())
         s.setValue("newest", self.chk_newest.isChecked())
         s.setValue("follow", self.chk_follow.isChecked())
-        s.setValue("mode", self.cmb_mode.currentIndex())
+        s.setValue("bgmode", self.cmb_bg.currentIndex())
+        s.setValue("norm", self.cmb_norm.currentIndex())
+        s.setValue("pk0", self.spin_pk0.value())
+        s.setValue("pk1", self.spin_pk1.value())
+        s.setValue("trace", self.chk_trace.isChecked())
         s.setValue("bgwin", self.spin_bgwin.value())
         s.setValue("autoy", self.chk_autoy.isChecked())
         s.setValue("log1d", self.chk_log1d.isChecked())
@@ -711,26 +781,123 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bg_cache = {s.key: (w, bg)}
         return bg
 
+    # ------------------------------------------------------------------ intensity modes
+    def bg_on(self) -> bool:
+        return self.cmb_bg.currentIndex() == 1
+
+    def norm_mode(self) -> int:
+        return self.cmb_norm.currentIndex()
+
+    def pk_range(self):
+        a, b = self.spin_pk0.value(), self.spin_pk1.value()
+        return (min(a, b), max(a, b))
+
+    def mode_key(self):
+        """Everything the displayed intensities depend on (for caches)."""
+        return (self.bg_on(), self.norm_mode(), self.spin_bgwin.value(),
+                self.pk_range() if self.norm_mode() in (proc.N_PEAK, proc.N_AREA) else None)
+
+    def mode_text(self) -> str:
+        n = self.norm_mode()
+        s = "I − bg (SNIP)" if self.bg_on() else "I"
+        if n == proc.N_MEDIAN:
+            s = f"({s}) / median" if self.bg_on() else "I / median"
+        elif n in (proc.N_PEAK, proc.N_AREA):
+            a, b = self.pk_range()
+            what = "peak height" if n == proc.N_PEAK else "peak area"
+            s = f"({s}) / {what} q {a:g}–{b:g}" if self.bg_on() else f"I / {what} q {a:g}–{b:g}"
+        return s
+
+    def set_mode(self, bg: bool, norm: int):
+        """Set background and normalization (programmatic use and tests)."""
+        for c, v in ((self.cmb_bg, int(bool(bg))), (self.cmb_norm, int(norm))):
+            c.blockSignals(True)
+            c.setCurrentIndex(v)
+            c.blockSignals(False)
+        self._norm_changed()
+
+    def _norm_factors(self, q, F, Y):
+        return proc.norm_factors(q, F, Y, self.norm_mode(), self.pk_range(), baseline=not self.bg_on())
+
+    def norm_factor_of(self, q, I):
+        """Divisor applied to a raw pattern I when no background is subtracted (1 if none)."""
+        f = self._norm_factors(q, I[None, :], I[None, :])
+        return 1.0 if f is None else float(f[0])
+
+    def _norm_changed(self):
+        peak = self.norm_mode() in (proc.N_PEAK, proc.N_AREA)
+        self.pk_region.setVisible(peak or self.chk_trace.isChecked())
+        self.tw.setVisible(self.chk_trace.isChecked())
+        self._recompute(reset_levels=True)
+
+    def _pk_region_moved(self):
+        if self._pk_sync:
+            return
+        a, b = self.pk_region.getRegion()
+        self._pk_sync = True
+        self.spin_pk0.setValue(a)
+        self.spin_pk1.setValue(b)
+        self._pk_sync = False
+
+    def _pk_spins_changed(self):
+        if self._pk_sync:
+            return
+        self._pk_sync = True
+        self.pk_region.setRegion(self.pk_range())
+        self._pk_sync = False
+        self._pk_changed()
+
+    def _pk_changed(self):
+        if self.norm_mode() in (proc.N_PEAK, proc.N_AREA) or self.chk_trace.isChecked():
+            self._recompute(reset_levels=self.norm_mode() in (proc.N_PEAK, proc.N_AREA))
+
+    def _pk_from_view(self):
+        a, b = self.vb1.viewRange()[0]
+        self._pk_sync = True
+        self.spin_pk0.setValue(a)
+        self.spin_pk1.setValue(b)
+        self.pk_region.setRegion((a, b))
+        self._pk_sync = False
+        self._pk_changed()
+
     def _recompute(self, reset_levels=False):
         if self.scan is None:
             return
-        mode = self.cmb_mode.currentIndex()
+        q = self.scan.q
         F = self._filled()
-        need_bg = mode in (proc.BGSUB, proc.BGSUB_NORM) or self.chk_showbg.isChecked()
+        bgon = self.bg_on()
+        need_bg = bgon or self.chk_showbg.isChecked()
         bg = self._background(F) if need_bg else None
-        P = F - bg if mode in (proc.BGSUB, proc.BGSUB_NORM) else F.copy()
-        BG = bg.copy() if (bg is not None and mode in (proc.RAW, proc.NORM)) else None
-        if mode in (proc.NORM, proc.BGSUB_NORM):
-            norm = np.nanmedian(F, axis=1)
-            norm[~(norm > 0)] = 1.0
-            P /= norm[:, None]
-            if BG is not None:
-                BG /= norm[:, None]
+        Y = F - bg if bgon else F
+        BG = bg.copy() if (bg is not None and not bgon) else None
+        fac = self._norm_factors(q, F, Y)
+        if fac is not None and self.norm_mode() in (proc.N_PEAK, proc.N_AREA):
+            k = int((~np.isfinite(fac)).sum())
+            if k:
+                a, b = self.pk_range()
+                self.statusBar().showMessage(f"No peak above the baseline in q {a:g}–{b:g} in {k} of {len(fac)} "
+                                             "frames: shown as gaps", 8000)
+        if fac is not None:
+            with np.errstate(all="ignore"):
+                P = Y / fac[:, None]
+                if BG is not None:
+                    BG /= fac[:, None]
+        else:
+            P = Y.copy()
+        # peak trace: height or area in the range before normalization
+        if self.chk_trace.isChecked():
+            kind = proc.N_AREA if self.norm_mode() == proc.N_AREA else proc.N_PEAK
+            a, b = self.pk_range()
+            self.trace_vals = proc.peak_measure(q, Y, a, b, kind, baseline=not bgon)
+            self.p4.setLabel("bottom", ("peak area" if kind == proc.N_AREA else "peak height")
+                             + (" (I − bg)" if bgon else ""))
+            self.curve_trace.setData(self.trace_vals, np.arange(len(self.trace_vals)))
+        else:
+            self.trace_vals = None
+            self.curve_trace.setData([], [])
         self.P, self.BG = P, BG
         self.floor = proc.positive_floor(P)
-        label = {proc.RAW: "I", proc.NORM: "I / median", proc.BGSUB: "I − bg",
-                 proc.BGSUB_NORM: "(I − bg) / median"}[mode]
-        self._ylabel = label
+        self._ylabel = self.mode_text()
         self._update_heatmap(reset_levels)
         self._show_frame()
 
@@ -748,23 +915,23 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def process_pattern(self, q, I, cache, need_bg=False):
         """One gap-filled raw pattern -> (displayed linear y, background in display units or None),
-        using the intensity mode and SNIP window. `cache` (dict) keeps the SNIP background per window."""
-        mode = self.cmb_mode.currentIndex()
+        using background, normalization and SNIP window. `cache` (dict) keeps the SNIP background."""
+        bgon = self.bg_on()
         bg = None
-        if mode in (proc.BGSUB, proc.BGSUB_NORM) or need_bg:
+        if bgon or need_bg:
             win = proc.window_points(q, self.spin_bgwin.value())
             if win not in cache:
                 cache.clear()
                 cache[win] = proc.snip(I[None, :], win)[0]
             bg = cache[win]
-        y = I - bg if mode in (proc.BGSUB, proc.BGSUB_NORM) else I.copy()
-        bgd = bg.copy() if (bg is not None and mode in (proc.RAW, proc.NORM)) else None
-        if mode in (proc.NORM, proc.BGSUB_NORM):
-            m = np.nanmedian(I)
-            m = m if m > 0 else 1.0
-            y = y / m
-            if bgd is not None:
-                bgd = bgd / m
+        y = I - bg if bgon else I.copy()
+        bgd = bg.copy() if (bg is not None and not bgon) else None
+        fac = self._norm_factors(q, I[None, :], y[None, :])
+        if fac is not None:
+            with np.errstate(all="ignore"):
+                y = y / fac[0]
+                if bgd is not None:
+                    bgd = bgd / fac[0]
         return y, bgd
 
     def current_raw(self):
@@ -781,7 +948,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return self.P[f], (self.BG[f] if self.BG is not None else None)
         s = self.scan
         show_bg = self.chk_showbg.isChecked()
-        key = (s.key, s.n_frames, lo, hi, self.cmb_mode.currentIndex(), self.spin_bgwin.value(), show_bg)
+        key = (s.key, s.n_frames, lo, hi, self.mode_key(), show_bg)
         if key != self._cur_key:
             self._cur_val = self.process_pattern(s.q, self.current_raw(), {}, need_bg=show_bg)
             self._cur_key = key
@@ -805,7 +972,14 @@ class MainWindow(QtWidgets.QMainWindow):
         if np.ptp(np.diff(q)) > 1e-3 * dq:  # non-uniform grid: resample for display
             qu = np.linspace(q[0], q[-1], len(q))
             H = np.array([np.interp(qu, q, r) for r in H], dtype=np.float32)
-        key = (self.scan.key, self.cmb_mode.currentIndex(), self.chk_loghm.isChecked())
+        key = (self.scan.key, self.mode_key(), self.chk_loghm.isChecked())
+        with warnings.catch_warnings():  # frames without the normalization peak are all-NaN rows
+            warnings.simplefilter("ignore", RuntimeWarning)
+            self._set_image(H, key, reset_levels)
+        self.img.setRect(QtCore.QRectF(q[0] - dq / 2, -0.5, q[-1] - q[0] + dq, H.shape[0]))
+        self._draw_phases()
+
+    def _set_image(self, H, key, reset_levels):
         if reset_levels or key != self._levels_key:
             finite = H[np.isfinite(H)]
             lv = np.percentile(finite, [1, 99.7]) if finite.size else (0, 1)
@@ -814,8 +988,6 @@ class MainWindow(QtWidgets.QMainWindow):
             self._levels_key = key
         else:
             self.img.setImage(H, autoLevels=False)
-        self.img.setRect(QtCore.QRectF(q[0] - dq / 2, -0.5, q[-1] - q[0] + dq, H.shape[0]))
-        self._draw_phases()
 
     # ------------------------------------------------------------------ frames
     def set_frame(self, f, force=False):
@@ -877,6 +1049,7 @@ class MainWindow(QtWidgets.QMainWindow):
         avg = f"  avg {lo}–{hi}" if hi > lo else ""
         self.lbl_frame.setText(f"frame {f:4d}/{s.n_frames - 1}  #{s.frame_idx[f]:04d}{avg}")
         self.avg_band.setVisible(hi > lo)
+        self.trace_line.setValue(f)
         if hi > lo:
             self.avg_band.setRegion((lo - 0.5, hi + 0.5))
         self.lbl_frame.setToolTip(f"ΣI = {tot:.4g}")

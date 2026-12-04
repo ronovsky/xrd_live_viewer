@@ -47,7 +47,8 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Play | Space or *Play* (set fps next to it) |
 | Zoom q | drag a box in the pattern; the heatmap follows. Double-click resets |
 | Pick frame in heatmap | click, or drag the red line |
-| Background drift | keep *Auto-fit Y* on; for frame-to-frame comparison use *Normalized* or *Bg-subtracted (SNIP)* |
+| Background drift | keep *Auto-fit Y* on; for frame-to-frame comparison use *Background: SNIP* and/or *Normalize* |
+| Follow one peak | *Normalize: ÷ peak height (or area) in q range*, drag the blue region onto the peak (or zoom to it and press *= view*). Every frame and pin then has that peak at 1, unaffected by Ti. Tick *Peak trace next to heatmap* to see its height (area) against frame |
 | Phase info | lines carry hkl labels (toggle *hkl labels*; zoom in to see more); hovering shows phase, hkl, d and I_rel |
 | Lattice parameters | edit `xrdlive/phases.json`, then press *Reload* |
 | Live measurement | tick *Follow last frame*; *Auto-open newest scan* switches to new scans |

@@ -59,9 +59,13 @@ def main():
     print("header label:", w.lbl_mask.text())
 
     w.vb1.setXRange(4.2, 5.0, padding=0)  # around Pt/Ir 220
+    w.spin_pk0.setValue(4.40)
+    w.spin_pk1.setValue(4.65)
+    w.chk_trace.setChecked(True)
     bad = 0
-    for mode in range(4):
-        w.cmb_mode.setCurrentIndex(mode)
+    modes = [(bg, n) for bg in (False, True) for n in range(4)]
+    for mode, (bgm, nrm) in enumerate(modes):
+        w.set_mode(bgm, nrm)
         app.processEvents()
         t = time.time()
         for f in range(w.scan.n_frames):
@@ -69,17 +73,17 @@ def main():
             x, y = w.curve.getData()
             m = (x >= 4.2) & (x <= 5.0)
             y0, y1 = w.vb1.viewRange()[1]
-            if np.nanmin(y[m]) < y0 - 1e-9 or np.nanmax(y[m]) > y1 + 1e-9:
+            if np.isfinite(y[m]).any() and (np.nanmin(y[m]) < y0 - 1e-9 or np.nanmax(y[m]) > y1 + 1e-9):
                 bad += 1
         dt = (time.time() - t) / w.scan.n_frames
-        print(f"mode {mode}: {dt * 1000:.1f} ms/frame")
+        print(f"mode {mode} ({w.mode_text()}): {dt * 1000:.1f} ms/frame")
         w.set_frame(75)
         app.processEvents()
         w.grab().save(os.path.join(out, f"mode{mode}_frame75.png"))
     print("frames with curve outside y-window:", bad)
     for name in ("IrO2 hollandite", "TiO2 rutile", "Graphite-2H"):
         w.phase_checks[name].setChecked(True)
-    w.cmb_mode.setCurrentIndex(3)
+    w.set_mode(True, 1)
     w.vb1.setXRange(1.0, 8.0, padding=0)
     w.set_frame(75)
     app.processEvents()

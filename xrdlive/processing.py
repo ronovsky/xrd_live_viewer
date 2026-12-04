@@ -3,13 +3,63 @@ from __future__ import annotations
 
 import numpy as np
 
-MODES = (
-    "Raw",
-    "Normalized (÷ frame median)",
-    "Background-subtracted (SNIP)",
-    "Bg-subtracted + normalized",
+BG_MODES = ("none", "SNIP (subtract)")
+NORMS = (
+    "none",
+    "÷ frame median",
+    "÷ peak height in q range",
+    "÷ peak area in q range",
 )
-RAW, NORM, BGSUB, BGSUB_NORM = range(4)
+N_NONE, N_MEDIAN, N_PEAK, N_AREA = range(4)
+
+
+def peak_measure(q: np.ndarray, Y: np.ndarray, q0: float, q1: float, kind: int = N_PEAK,
+                 baseline: bool = True) -> np.ndarray:
+    """Height (N_PEAK) or area (N_AREA) of the peak in q0…q1 for each row of Y (nf, nq) or (nq,).
+
+    baseline=True subtracts a straight line through the ends of the range (mean of a few points at
+    each end), so a drifting background does not count. Rows without data give NaN.
+    """
+    Y2 = np.atleast_2d(np.asarray(Y, float))
+    a, b = min(q0, q1), max(q0, q1)
+    m = (q >= a) & (q <= b)
+    if m.sum() < 3:
+        out = np.full(Y2.shape[0], np.nan)
+        return out[0] if np.ndim(Y) == 1 else out
+    x = q[m]
+    seg = Y2[:, m]
+    if baseline:
+        k = max(1, min(3, len(x) // 5))
+        xa, xb = x[:k].mean(), x[-k:].mean()
+        ya, yb = np.nanmean(seg[:, :k], axis=1), np.nanmean(seg[:, -k:], axis=1)
+        seg = seg - (ya[:, None] + (yb - ya)[:, None] * (x - xa) / (xb - xa))
+    with np.errstate(all="ignore"):
+        if kind == N_AREA:
+            v = np.trapezoid(np.nan_to_num(seg), x, axis=1) if hasattr(np, "trapezoid") \
+                else np.trapz(np.nan_to_num(seg), x, axis=1)
+            v[~np.isfinite(seg).any(axis=1)] = np.nan
+        else:
+            v = np.full(seg.shape[0], np.nan)
+            ok = np.isfinite(seg).any(axis=1)
+            v[ok] = np.nanmax(seg[ok], axis=1)
+    return v[0] if np.ndim(Y) == 1 else v
+
+
+def norm_factors(q, F, Y, norm: int, q_range=(0.0, 0.0), baseline=True):
+    """Per-row divisors for normalization, or None for no normalization.
+
+    F: gap-filled raw rows (median); Y: rows before normalization (raw or background-subtracted,
+    for the peak). Rows whose peak is missing (≤ 0) get NaN, so they are shown as gaps.
+    """
+    if norm == N_MEDIAN:
+        f = np.nanmedian(np.atleast_2d(F), axis=1)
+        f[~(f > 0)] = 1.0
+        return f
+    if norm in (N_PEAK, N_AREA):
+        f = np.atleast_1d(peak_measure(q, np.atleast_2d(Y), q_range[0], q_range[1], norm, baseline))
+        f[~(f > 0)] = np.nan
+        return f
+    return None
 
 
 def fill_nan(I: np.ndarray) -> np.ndarray:

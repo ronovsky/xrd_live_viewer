@@ -10,6 +10,7 @@ import html
 import json
 import os
 import time
+import warnings
 from typing import List, Optional
 
 import numpy as np
@@ -17,7 +18,6 @@ import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
-from . import processing as proc
 from . import refine, scanio
 
 AUTO = "__auto__"
@@ -418,7 +418,8 @@ class RefinePanel(QtWidgets.QWidget):
         meta, when = self._frame_meta()
         meta = {k: v for k, v in meta.items() if isinstance(v, (str, int, float))}
         lo, hi = self.win.avg_range()  # fit the averaged frame when averaging is set
-        with np.errstate(all="ignore"):
+        with np.errstate(all="ignore"), warnings.catch_warnings():  # masked bins are NaN in every frame
+            warnings.simplefilter("ignore", RuntimeWarning)
             I = np.nan_to_num(np.nanmean(np.asarray(sc.I[lo:hi + 1], float), axis=0), nan=0.0)
             sig = None
             if sc.sigma is not None:
@@ -558,11 +559,11 @@ class RefinePanel(QtWidgets.QWidget):
 
     # ------------------------------------------------------------------ overlay
     def show_overlay(self):
-        """Draw the last fit over the pattern when its frame is shown (Raw / Normalized modes)."""
+        """Draw the last fit over the pattern when its frame is shown without background subtraction
+        (any normalization: the fit is divided by the same factor as the pattern)."""
         w, r = self.win, self.fit
-        mode = w.cmb_mode.currentIndex()
         ok = (r is not None and self.chk_overlay.isChecked() and w.scan is not None and w.P is not None
-              and r["key"] == w.scan.key and r["frame"] == w.frame and mode in (proc.RAW, proc.NORM)
+              and r["key"] == w.scan.key and r["frame"] == w.frame and not w.bg_on()
               and (r.get("lo", r["frame"]), r.get("hi", r["frame"])) == w.avg_range())
         if not ok:
             self.curve_calc.setData([], [])
@@ -571,9 +572,8 @@ class RefinePanel(QtWidgets.QWidget):
         q = np.array(r["q"], float)
         calc = np.array([np.nan if v is None else v for v in r["y_calc"]], float)
         bg = np.array([np.nan if v is None else v for v in r["y_bg"]], float)
-        if mode == proc.NORM:
-            m = np.nanmedian(w.current_raw())
-            m = m if m > 0 else 1.0
+        m = w.norm_factor_of(w.scan.q, w.current_raw())
+        with np.errstate(all="ignore"):
             calc, bg = calc / m, bg / m
         self.curve_calc.setData(q, w._y(calc))
         self.curve_fbg.setData(q, w._y(bg))

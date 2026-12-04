@@ -763,7 +763,7 @@ class ComparePanel(QtWidgets.QGroupBox):
                 col[:len(arr)] = arr
                 cols.append(col)
                 names.append(nm.replace(" ", "_"))
-        mode = self.win.cmb_mode.currentText()
+        mode = self.win.mode_text()
         header = (f"xrdlive comparison, intensity mode: {mode} (no log, no offset)\n"
                   + "\n".join(f"{i + 1}: {p.label}  ({p.short})"
                               + (f"  averaged frames {p.lo}-{p.hi} (n={p.n})" if p.averaged else "")

@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.8.0** (2026-12-04)
+Version covered: **0.9.0** (2026-12-04)
 
 ---
 
@@ -59,8 +59,8 @@ Space = play/pause, click or drag the red line in the heatmap.
 
 **B6a — Averaging the shown frame.** *average −m / +p* next to the frame slider (default 0/0 = single
 frame) shows, instead of frame f, the mean of the gap-filled raw frames f−m … f+p of the open scan,
-clipped to the scan. The averaged pattern is then processed like a single frame (B8: normalized by its
-own median; SNIP computed on the averaged pattern). The window stays when the frame or scan changes, is
+clipped to the scan. The averaged pattern is then processed like a single frame (B8: background and
+normalization computed on the averaged pattern). The window stays when the frame or scan changes, is
 saved between sessions, and the frame label reads `avg lo–hi`. The heatmap stays one row per frame and
 shows the averaged frames as a red band around the frame line. Auto-Y (B7), the background curve, the
 cursor readout, *Pin current frame* (B15) and *Fit frame* (R11) all use the averaged pattern.
@@ -72,15 +72,33 @@ visible q window only**. Invariant: *the displayed curve of the current frame is
 never outside the plot in the visible q window* (checked in `tools/smoke_test.py`
 for every frame × every intensity mode).
 
-**B8 — Intensity modes** (apply to both the pattern and the heatmap):
-1. Raw.
-2. Normalized: each frame ÷ its own median over all q.
-3. Background-subtracted: I − SNIP background (LLS-transformed SNIP, window set in Å⁻¹, default 0.40).
-4. Bg-subtracted + normalized: (I − SNIP) ÷ frame median.
+**B8 — Intensity modes.** Two independent choices, applied to the pattern, the heatmap, pinned
+frames (B15), auto-Y and export. All 8 combinations work.
+* *Background*: none, or I − SNIP background (LLS-transformed SNIP, window in Å⁻¹, default 0.40).
+* *Normalize*: each frame divided by
+  1. nothing;
+  2. its median over all q of the raw intensity (as before; strongly affected by large phases
+     such as the Ti of the cell);
+  3. the **height of the peak in the peak q range**;
+  4. the **area of that peak**.
+
+  For 3 and 4 the peak is measured on the frame before normalization. Without background
+  subtraction it is measured above a straight baseline through the ends of the range (mean of up to 3
+  points at each end), so background drift does not count; with SNIP subtraction no extra baseline is
+  used. Frames where the peak is ≤ 0 are not normalized but shown as gaps (NaN); the status bar says
+  how many. The chosen peak is then 1 in every frame and pin.
+* *Peak q range*: two spin boxes, the shaded blue region in the pattern (drag it or its edges; shown
+  when normalizing to a peak or when the trace is on), and *= view* (visible q window). Changing it
+  recomputes when the drag ends.
+* *Peak trace next to heatmap*: a narrow plot right of the heatmap, frames linked to the heatmap,
+  showing the peak height (or the area, when normalizing to the area) per frame of the open scan
+  **before** normalization (after background subtraction if it is on), with the current frame marked.
+* The y-axis label states the processing, e.g. `(I − bg (SNIP)) / peak height q 4.4–4.65`.
+* Settings from before 0.9 (one combined mode) are converted.
 
 Optional: log₁₀ of the pattern and/or the heatmap (non-positive values are clipped to
-a small positive floor), SNIP background overlay (modes 1–2), and an overlay of any other
-frame of the same scan (grey) for comparison.
+a small positive floor), SNIP background overlay (without background subtraction), and an overlay of
+any other frame of the same scan (grey) for comparison.
 
 **B9 — Heatmap.** Frame (vertical, frame 0 at top) × q; same processing as the
 pattern; q axis linked to the pattern; colour levels from the 1st–99.7th percentile,
@@ -268,8 +286,9 @@ mean of frames lo–hi (σ = √Σσ² / n), with: phases ticked in the fit list
 copies the reference-line toggles), q range (*= view* copies the visible window), median filter and
 the size option. The result lists Rwp, per phase a, c (± esd) and size, UNRELIABLE flags in red,
 and rietx warnings. The calculated pattern (red) and the fitted background (green, dashed) are drawn
-over the pattern while that frame, with the same averaging window, is shown in Raw or Normalized
-mode. The result names the frames averaged.
+over the pattern while that frame, with the same averaging window, is shown without background
+subtraction, divided by the same normalization as the pattern (median, peak height or area). The
+result names the frames averaged.
 
 Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xraylib); "Fit scan"
 (sequential, warm-started, with per-phase traces vs frame next to the heatmap).
@@ -281,6 +300,6 @@ Planned (not implemented): Rietveld weight fractions (needs f′/f″ from xrayl
 | Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM) | `python tests/test_core.py` or `python -m pytest -q` |
 | Calibration and Le Bail (R3, R5, R6), with rietx | `.venv-refine\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
-| Averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
+| Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |

@@ -144,6 +144,23 @@ def test_discover_and_load_dir_and_zip():
     assert got == [1, 2] and idx == [1, 2] and np.allclose(I[:, 0], [20, 30]) and np.allclose(qq, b.q)
 
 
+def test_peak_normalization():
+    from xrdlive import processing as proc
+    q = np.linspace(1, 4, 601)
+    g = 50 * np.exp(-0.5 * ((q - 2.5) / 0.02) ** 2)
+    Y = np.vstack([10 + 3 * q + g, 20 - q + 2 * g, 5 + 0 * q])   # sloping backgrounds; last: no peak
+    h = proc.peak_measure(q, Y, 2.3, 2.7, proc.N_PEAK)
+    assert abs(h[0] - 50) < 0.5 and abs(h[1] - 100) < 1 and abs(h[2]) < 1e-9
+    a = proc.peak_measure(q, Y, 2.3, 2.7, proc.N_AREA)
+    assert abs(a[0] - 50 * 0.02 * np.sqrt(2 * np.pi)) < 0.05
+    assert abs(proc.peak_measure(q, g, 2.3, 2.7, proc.N_PEAK, baseline=False) - 50) < 1e-9   # 1-D input
+    f = proc.norm_factors(q, Y, Y, proc.N_PEAK, (2.7, 2.3))     # range order does not matter
+    assert abs(f[0] - h[0]) < 1e-9 and np.isnan(f[2])          # no peak -> gap, not inflated
+    assert proc.norm_factors(q, Y, Y, proc.N_NONE) is None
+    assert np.allclose(proc.norm_factors(q, Y, Y, proc.N_MEDIAN), np.median(Y, axis=1))
+    assert np.isnan(proc.peak_measure(q, Y, 5, 6)).all()       # range outside the data
+
+
 def test_frame_windows_and_scan_filter():
     from xrdlive.compare import Pinned, parse_frames, scan_filter
     assert parse_frames("15, 40-60:10", None) == [15, 40, 50, 60]      # no clipping for future scans
