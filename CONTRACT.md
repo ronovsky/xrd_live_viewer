@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.27.1** (2026-12-05)
+Version covered: **0.28.0** (2026-12-05)
 
 ---
 
@@ -446,6 +446,14 @@ flags only (the text says so).
 window with the RAW frame behind the frame shown in the main window; it follows the scan and the slider
 (frames read through the Bliss master in a worker thread; while one is read, only the newest request is
 kept, so dragging stays fluent; the first frame of a geometry also builds q, χ and the ring tables, ≈ 1–2 s).
+*Frame bar:* ◀ slider ▶, the frame label and *average −m / +p*. **Linked to the main window** (default,
+remembered): this slider and the main one move together (either drives the other) and the main window's
+averaging (B6a) is used (the boxes show it, greyed). Unlinked: the window keeps its own frame and its own
+−m / +p (remembered) and ignores the main slider; linking again jumps to the main frame. *Averaging:* the
+mean of the RAW frames f − m … f + p (clipped to the scan); a pixel flagged in any of them is hidden; the
+last 12 frames read stay in memory (≈ 18 MB each), so stepping and overlapping windows reread little. The
+cake and ÷ T use the averaged image; the title says "mean of frames lo–hi (n)" and the hover shows the
+mean counts.
 *Detector* tab: the frame (flag values ≥ 2³¹ hidden) with **mask off**, **mask as red overlay** or **hide
 masked pixels**; log or linear; **÷ T** (enabled once the Phase character window has a detector check of
 this scan: removes the honeycomb and the upper rows' attenuation); a histogram / colour-level widget
@@ -732,6 +740,6 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |
 | Trend series per position and left-out scans B20 (peak fit and Refinement trends: split, positions shown, typed and right-click leave-out, aborted scans, heatmap grid with columns filled per position, two samples) | `python tools/series_test.py <PROCESSED sample folder> <other scan.zip> <profile folder>` |
 | Per-phase min I B10 (lines, heatmap, stick strip, hkl labels, hover follow the phase's threshold; larger of global and per-phase; per phase; kept over Reload and a restart) | `python tools/phasemin_test.py <scan.zip>` |
-| Detector image B22 and artefacts B21 (RAW frame of the shown frame, mask from the header, ring contrast as in the 1D pattern, mask off / overlay / hidden, phase rings within a pixel, cake q linked to the pattern, cursor ring, slider dragged 10→24 ends on 24, ÷ T after a detector check, artefact rings and bands, Artefacts tab, masked gap at 6.51, double-click goes there) | `python tools/detview_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
+| Detector image B22 and artefacts B21 (RAW frame of the shown frame, mask from the header, ring contrast as in the 1D pattern, mask off / overlay / hidden, phase rings within a pixel, cake q linked to the pattern, cursor ring, slider dragged 10→24 ends on 24, own slider linked both ways, RAW averaging −2/+2 = mean of the 5 frames, unlinked own frame and averaging, relinked, ÷ T after a detector check, artefact rings and bands, Artefacts tab, masked gap at 6.51, double-click goes there) | `python tools/detview_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
 | Phase character B21 (Ti layers as sharp components, Pt catalyst layer nanocrystalline, Ti peak bases crystalline, ionomer halo amorphous, crystalline → amorphous depth profile on the motor axis, frame cursor, detector check: mask found, honeycomb, module-row attenuation, ripple, ring statistics on demand, spottier Ti frame, EDF round trip, CSV, results dropped on another scan) | `python tools/amorph_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
 | Samples and positions B19 (positions from the RAW master, shifted ranges merged, motor tooltips and line under the slider, Pos. / Command columns, samples list, hiding, per-sample *Fit these scans*, peak fit and new-scan hooks, remembered) | `python tools/samples_test.py <PROCESSED sample folder> <other scan.zip>` |

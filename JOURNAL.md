@@ -4,6 +4,25 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.28.0: detector image: own slider (linked or not) and averaging of RAW frames
+
+**Request.** Average RAW frames in the detector image (D) window and give it a slider that can be linked
+to the main window or not. (Also asked: how hard is sound for the Play button, and how can a 1D pattern
+or a scan become sound — answered in the conversation, not implemented.)
+
+**Decisions.** A frame bar under the options: *linked to the main window* (default), ◀ slider ▶, label,
+*average −m / +p*. Linked = one shared position: moving either slider moves both, and the main window's
+−/+ averaging is used (boxes greyed, showing it) so the 2D image is exactly what the 1D pattern averages.
+Unlinked = own frame and own averaging; the main window is not touched. A request is now a frame range;
+the worker sums the RAW frames (flags of any frame hide the pixel) and keeps the last 12 frames in memory,
+so stepping by one rereads one frame. Newest request still wins.
+
+**Tests.** detview_test (new checks): sliders linked both ways; main −2/+2 → RAW frames 28–32 averaged and
+equal to the mean of the five frames read directly; unlinked: main to 5 leaves it at 30, own slider 40 and
++1 → 40–41 with the main at 5; linked again → 5. Full suite in `.venv` OK (all 15).
+
+---
+
 ## 2026-12-05 — v0.27.1: heatmap height fixed; thicker, easier-to-grab frame line
 
 **Request.** The heatmap should keep its height (no moving it up / down, only left / right), and its

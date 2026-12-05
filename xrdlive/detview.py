@@ -29,6 +29,7 @@ from . import samples as smp
 MASK_MODES = ("mask off", "mask as red overlay", "hide masked pixels")
 SCALES = ("log", "linear")
 N_RAYS = 720
+FRAME_CACHE = 12     # RAW frames kept in memory for averaging / stepping (≈ 18 MB each)
 
 
 def raw_source(win, scan):
@@ -102,6 +103,8 @@ class DetectorWindow(QtWidgets.QWidget):
         self.cur = None           # dict of the frame shown: key, pos, pt, img, geo
         self._geo_cache = {}      # geometry key -> dict(q, chi, corr, tracer, binner per mask)
         self._mask_cache = {}
+        self._frame_cache = {}
+        self.own_frame = 0
         self._levels_key = None
         self.ring_items = []
         self.cursor_q = None
@@ -140,6 +143,37 @@ class DetectorWindow(QtWidgets.QWidget):
         self.chk_art.toggled.connect(lambda *_: self._draw_rings())
         self.chk_link.toggled.connect(self._link)
         self.btn_auto.clicked.connect(lambda: self._show(reset_levels=True))
+
+        bar = QtWidgets.QHBoxLayout()
+        self.chk_linked = QtWidgets.QCheckBox("linked to the main window")
+        self.chk_linked.setChecked(s.value("dv_linked", True, bool))
+        self.chk_linked.setToolTip("Linked: this slider and the main one move together and the main window's "
+                                   "averaging (−/+) is used. Unlinked: browse frames here on your own, with your "
+                                   "own averaging, while the main window stays where it is.")
+        self.btn_prev = QtWidgets.QToolButton(text="◀")
+        self.btn_next = QtWidgets.QToolButton(text="▶")
+        self.slider = QtWidgets.QSlider(Qt.Horizontal)
+        self.slider.setTracking(True)
+        self.lbl_frame = QtWidgets.QLabel("")
+        self.lbl_frame.setMinimumWidth(190)
+        self.spin_m = QtWidgets.QSpinBox(minimum=0, maximum=500, prefix="−", value=int(s.value("dv_avg_m", 0)))
+        self.spin_p = QtWidgets.QSpinBox(minimum=0, maximum=500, prefix="+", value=int(s.value("dv_avg_p", 0)))
+        for sp in (self.spin_m, self.spin_p):
+            sp.setToolTip("Average the RAW frames f − m … f + p (unlinked; linked uses the main window's)")
+            sp.setKeyboardTracking(False)
+            sp.valueChanged.connect(lambda *_: self.update_current())
+        bar.addWidget(self.chk_linked)
+        bar.addWidget(self.btn_prev)
+        bar.addWidget(self.slider, 1)
+        bar.addWidget(self.btn_next)
+        bar.addWidget(self.lbl_frame)
+        bar.addWidget(QtWidgets.QLabel("average"))
+        bar.addWidget(self.spin_m)
+        bar.addWidget(self.spin_p)
+        self.chk_linked.toggled.connect(self._linked_toggled)
+        self.slider.valueChanged.connect(self._slider_moved)
+        self.btn_prev.clicked.connect(lambda: self.step(-1))
+        self.btn_next.clicked.connect(lambda: self.step(1))
 
         # ---------------------------------------------------------- views
         self.tabs = QtWidgets.QTabWidget()
@@ -183,6 +217,7 @@ class DetectorWindow(QtWidgets.QWidget):
 
         lay = QtWidgets.QVBoxLayout(self)
         lay.addLayout(top)
+        lay.addLayout(bar)
         lay.addWidget(self.tabs, 1)
         lay.addWidget(self.lbl_hover)
         geo = s.value("dv_geometry")
@@ -203,6 +238,9 @@ class DetectorWindow(QtWidgets.QWidget):
         s.setValue("dv_art", self.chk_art.isChecked())
         s.setValue("dv_link", self.chk_link.isChecked())
         s.setValue("dv_geometry", self.saveGeometry())
+        s.setValue("dv_linked", self.chk_linked.isChecked())
+        s.setValue("dv_avg_m", self.spin_m.value())
+        s.setValue("dv_avg_p", self.spin_p.value())
 
     def open(self):
         self.show()
@@ -221,20 +259,64 @@ class DetectorWindow(QtWidgets.QWidget):
     def scan_updated(self, scan):
         if self.cur is not None and self.cur["key"] != scan.key:
             self._levels_key = None
+            if not self.linked():
+                self.own_frame = 0
         self.update_current()
 
+    # ------------------------------------------------------------------ frame bar
+    def linked(self) -> bool:
+        return self.chk_linked.isChecked()
+
+    def _range(self, f: int, n: int):
+        m, p = ((self.win.avg_window()) if self.linked() else (self.spin_m.value(), self.spin_p.value()))
+        return max(0, f - m), min(n - 1, f + p)
+
+    def _sync_bar(self, f: int, n: int):
+        for w_ in (self.slider, self.spin_m, self.spin_p):
+            w_.blockSignals(True)
+        self.slider.setMaximum(max(0, n - 1))
+        self.slider.setValue(f)
+        if self.linked():
+            m, p = self.win.avg_window()
+            self.spin_m.setValue(m)
+            self.spin_p.setValue(p)
+        for w_ in (self.slider, self.spin_m, self.spin_p):
+            w_.blockSignals(False)
+        self.spin_m.setEnabled(not self.linked())
+        self.spin_p.setEnabled(not self.linked())
+
+    def _linked_toggled(self, on):
+        interlog.action("detector image: linked", "on" if on else "off")
+        if not on and self.win.scan is not None:
+            self.own_frame = int(self.win.frame)
+        self.update_current()
+
+    def _slider_moved(self, v):
+        if self.linked():
+            self.win.set_frame(int(v))        # the main window drives back through update_current
+        else:
+            self.own_frame = int(v)
+            self.update_current()
+
+    def step(self, d):
+        self.slider.setValue(max(0, min(self.slider.maximum(), self.slider.value() + d)))
+
     def update_current(self):
-        """Show the main window's current frame (called on every frame change)."""
+        """Show the current frame range: the main window's (linked) or this window's own."""
         if not self.isVisible():
             return
         sc = self.win.scan
-        if sc is None:
+        if sc is None or sc.n_frames == 0:
             return
-        f = int(self.win.frame)
-        if f >= sc.n_frames:
+        n = sc.n_frames
+        f = int(self.win.frame) if self.linked() else min(int(self.own_frame), n - 1)
+        if f >= n:
             return
-        want = (sc.key, f)
-        if self.cur is not None and (self.cur["key"], self.cur["pos"]) == want:
+        lo, hi = self._range(f, n)
+        self._sync_bar(f, n)
+        self.lbl_frame.setText(f"frame {f}" + (f"  (avg {lo}–{hi}, {hi - lo + 1} frames)" if hi > lo else ""))
+        want = (sc.key, f, lo, hi)
+        if self.cur is not None and (self.cur["key"], self.cur["pos"], self.cur["lo"], self.cur["hi"]) == want:
             return
         self._req = want
         self._start()
@@ -243,7 +325,7 @@ class DetectorWindow(QtWidgets.QWidget):
         if self._busy or self._req is None:
             return
         sc = self.win.scan
-        key, f = self._req
+        key, f, lo, hi = self._req
         if sc is None or sc.key != key:
             return
         try:
@@ -252,21 +334,46 @@ class DetectorWindow(QtWidgets.QWidget):
         except Exception as e:  # noqa: BLE001
             self.lbl.setText(f"<span style='color:#a00'>{e}</span>")
             return
+        pts = [int(sc.frame_idx[i]) for i in range(lo, hi + 1)]
         pt = int(sc.frame_idx[f])
         mref = (sc.masks[f] if f < len(sc.masks) and sc.masks[f] else sc.meta.get("mask_file", ""))
         extra = [self.win.amorphwin.ed_maskdir.text().strip()] if hasattr(self.win, "amorphwin") else []
         src = sc.source.path
-        req = dict(key=key, pos=f, pt=pt, master=master, n=n, det=det, geom=geom, mref=mref, src=src)
+        req = dict(key=key, pos=f, lo=lo, hi=hi, pt=pt, pts=pts, master=master, n=n, det=det, geom=geom,
+                   mref=mref, src=src)
         self._busy = True
-        self.lbl.setText(f"reading frame {f} (point #{pt}) …")
-        caches = (self._geo_cache, self._mask_cache)
+        self.lbl.setText(f"reading frame {f} (point #{pt})" + (f", averaging {len(pts)} frames" if len(pts) > 1 else "")
+                         + " …")
+        caches = (self._geo_cache, self._mask_cache, self._frame_cache)
 
         def job():
             try:
-                img = amorph2d.load_frames(master, n, [pt], det)[pt]
+                gc, mc, fc = caches
+                ck = (master, n, det)
+                if fc.get("_key") != ck:
+                    fc.clear()
+                    fc["_key"] = ck
+                need = [p_ for p_ in pts if p_ not in fc]
+                if need:
+                    fc.update(amorph2d.load_frames(master, n, need, det))
+                acc, flag = None, None
+                for p_ in pts:
+                    a_ = fc[p_]
+                    fl = (a_.astype(np.int64) >= amorph2d.FLAG_MIN) if a_.dtype.kind in "ui" else ~np.isfinite(a_)
+                    v = np.where(fl, 0.0, a_.astype(np.float64))
+                    acc = v if acc is None else acc + v
+                    flag = fl if flag is None else (flag | fl)
+                img = (acc / len(pts)).astype(np.float32)
+                img[flag] = np.nan
+                # keep at most FRAME_CACHE frames (≈ 18 MB each): this range's first, then the most recent
+                keep = set(pts[:FRAME_CACHE])
+                for k_ in [x for x in fc if x != "_key"]:
+                    if len(fc) - 1 <= FRAME_CACHE:
+                        break
+                    if k_ not in keep:
+                        fc.pop(k_, None)
                 gk = (geom.dist, geom.poni1, geom.poni2, geom.rot1, geom.rot2, geom.rot3, geom.wavelength,
                       tuple(img.shape))
-                gc, mc = caches
                 if gk not in gc:
                     g2 = amorph2d.Geometry(**{**geom.__dict__, "shape": tuple(img.shape)})
                     q, chi, tth, corr = g2.arrays()
@@ -279,7 +386,6 @@ class DetectorWindow(QtWidgets.QWidget):
                 mask = mc[mpath]
                 if mask is not None and mask.shape != img.shape:
                     mask = None
-                flag = (img.astype(np.int64) >= amorph2d.FLAG_MIN) if img.dtype.kind in "ui" else ~np.isfinite(img)
                 bad = flag | (mask if mask is not None else False)
                 if mpath not in g["binners"]:
                     g["binners"][mpath] = amorph2d.Binner(g["q"], g["chi"], ~bad, nq=1500, nchi=360)
@@ -299,15 +405,15 @@ class DetectorWindow(QtWidgets.QWidget):
         self.cur = dict(req, **res)
         self._show(reset_levels=new_scan or self._levels_key is None)
         self._draw_rings()
-        interlog.log("detector image", req["key"], req["pos"], f"#{req['pt']}")
-        if self._req is not None and self._req != (req["key"], req["pos"]):
+        interlog.log("detector image", req["key"], req["pos"], f"#{req['pt']}", f"avg {req['lo']}-{req['hi']}")
+        if self._req is not None and self._req != (req["key"], req["pos"], req["lo"], req["hi"]):
             self._start()
 
     def _load_failed(self, req, msg):
         self._busy = False
         self.lbl.setText(f"<span style='color:#a00'>Could not read the RAW frame: {msg.splitlines()[0]}</span>")
         interlog.action("detector image failed", req["key"], msg)
-        if self._req is not None and self._req != (req["key"], req["pos"]):
+        if self._req is not None and self._req != (req["key"], req["pos"], req["lo"], req["hi"]):
             self._start()
 
     # ------------------------------------------------------------------ drawing
@@ -373,7 +479,8 @@ class DetectorWindow(QtWidgets.QWidget):
         self.cake.setRect(QtCore.QRectF(e[0], -180, e[-1] - e[0], 360))
         self.hist_c.setLevels(clo, chi_)
         nm = os.path.basename(c["mpath"]) if c["mpath"] else "none found"
-        self.lbl.setText(f"<b>{c['key']}</b> — frame {c['pos']} (point #{c['pt']}) · mask: {nm}"
+        avg = f" · mean of frames {c['lo']}–{c['hi']} ({c['hi'] - c['lo'] + 1})" if c["hi"] > c["lo"] else ""
+        self.lbl.setText(f"<b>{c['key']}</b> — frame {c['pos']} (point #{c['pt']}){avg} · mask: {nm}"
                          + (" · ÷ T" if self.chk_T.isChecked() and T is not None else ""))
 
     def _clear_rings(self):
@@ -463,7 +570,9 @@ class DetectorWindow(QtWidgets.QWidget):
         T = self._T()
         tv = f"  T {T[row, col]:.3f}" if T is not None and np.isfinite(T[row, col]) else ""
         flag = "  FLAG" if c["flag"][row, col] else ""
-        self.lbl_hover.setText(f"row {row:4d} col {col:4d}  counts {int(img[row, col]) if not c['flag'][row, col] else -1:8d}"
+        cv = float(img[row, col])
+        cnt = "    flag" if c["flag"][row, col] else (f"{cv:8.0f}" if c["hi"] == c["lo"] else f"{cv:8.1f}")
+        self.lbl_hover.setText(f"row {row:4d} col {col:4d}  counts {cnt}"
                                f"  q {qv:7.4f} Å⁻¹  d {2 * np.pi / qv if qv > 0 else 0:7.4f} Å  χ {chv:7.2f}°"
                                f"  {'masked' if masked else 'unmasked'}{flag}{tv}")
         self.show_q(qv)

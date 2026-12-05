@@ -123,6 +123,44 @@ def main():
         w.set_frame(f)
         app.processEvents()
     check(wait(lambda: dv.cur is not None and dv.cur["pos"] == 24, 60, app), "slider dragged 10→24: shows frame 24")
+    # own slider, linked: both sliders move together
+    check(dv.slider.value() == 24 and dv.linked(), "linked: the window's slider shows the main frame")
+    dv.slider.setValue(30)
+    app.processEvents()
+    check(w.frame == 30 and wait(lambda: dv.cur["pos"] == 30, 60, app), "linked: its slider moves the main frame")
+    # averaging RAW frames (linked: the main window's −/+)
+    w.spin_avg_m.setValue(2)
+    w.spin_avg_p.setValue(2)
+    app.processEvents()
+    check(wait(lambda: dv.cur["lo"] == 28 and dv.cur["hi"] == 32, 120, app) and not dv.spin_m.isEnabled()
+          and dv.spin_m.value() == 2, "linked: main averaging −2/+2 → RAW frames 28–32 averaged")
+    from xrdlive import amorph2d
+    from xrdlive.detview import raw_source
+    master, n, det = raw_source(w, w.scan)
+    pts = [int(w.scan.frame_idx[i]) for i in range(28, 33)]
+    raw = amorph2d.load_frames(master, n, pts, det)
+    ok_px = ~dv.cur["flag"]
+    ref = np.mean([raw[p_].astype(np.float64) for p_ in pts], axis=0)
+    check(np.allclose(dv.cur["img"][ok_px], ref[ok_px], rtol=1e-5), "averaged image = mean of the 5 RAW frames")
+    check("mean of frames 28–32" in dv.lbl.text(), "label names the averaged frames")
+    w.spin_avg_m.setValue(0)
+    w.spin_avg_p.setValue(0)
+    # unlinked: browse on its own
+    dv.chk_linked.setChecked(False)
+    w.set_frame(5)
+    app.processEvents()
+    check(dv.slider.value() == 30, "unlinked: the main slider does not move it")
+    dv.slider.setValue(40)
+    dv.spin_p.setValue(1)
+    app.processEvents()
+    check(w.frame == 5 and dv.spin_p.isEnabled() and wait(lambda: dv.cur["pos"] == 40 and dv.cur["hi"] == 41, 60, app),
+          "unlinked: own slider (40) and own averaging (+1), main stays at 5")
+    dv.spin_p.setValue(0)
+    dv.chk_linked.setChecked(True)
+    app.processEvents()
+    check(wait(lambda: dv.cur["pos"] == 5 and dv.slider.value() == 5, 60, app), "linked again: follows the main frame")
+    w.set_frame(24)
+    wait(lambda: dv.cur["pos"] == 24, 60, app)
     # ÷ T after a detector check; artefact rings after the phase-character analysis
     check(not dv.chk_T.isEnabled(), "÷ T unavailable before a detector check")
     aw = w.amorphwin
