@@ -527,7 +527,11 @@ fit of each frame (everything the Fit view draws: curves per phase, ticks, check
 6 significant digits) is saved by the worker as `<results>/<scan>__<setup id>.fits/<frame>.json.gz`
 (~50 kB) and the record says so (`curves`). Frames already fitted with a setup are skipped, unless their
 curves file is missing (fitted before v0.18): those are fitted again. Scans are fitted one at a time, in queue order; one
-calibration / single-frame fit can run beside it. With *automatic*, every new scan is queued; a scan
+calibration / single-frame fit can run beside it. Ticking *automatic* **freezes** the settings it uses
+(phases, options, limits, q range, median, profile, frames, averaging, hold, workers, and the sample:
+*open scan's sample* becomes the sample open at that moment; remembered as `ref_auto_snap`); the tab can
+then be changed freely without touching the automatic series; untick and tick again to take the current
+settings. With *automatic*, every new scan is queued; a scan
 still being measured is queued again whenever ≥ 5 new frames are in, or when it has not grown for 60 s.
 At start (and when the results folder changes) the engine reads the folder back (`job` kind "collect").
 

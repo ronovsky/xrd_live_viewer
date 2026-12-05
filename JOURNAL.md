@@ -4,6 +4,21 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.22.1: automatic scan fits use settings frozen when ticked
+
+**Request.** Fit one sample automatically while browsing / trying fits on another: changing the tab's
+phases or range must not change the automatic series.
+
+**Decision.** Ticking *fit every new scan automatically* takes a snapshot of every scan-fit setting
+(the same dict a job is made from) and the automatic and grow-refit jobs use it; *open scan's sample* is
+resolved to the sample open at that moment, so browsing another sample does not move the automatic fits.
+Untick / tick again = take the current settings; the snapshot is remembered between sessions.
+
+**Tests.** scanfit_test: after ticking, Ir unticked and q max changed: the automatic job keeps Pt+Ir,
+q 2–9 and the same setup id, a manual job gets the new setup. All other tests OK.
+
+---
+
 ## 2026-12-05 — v0.22.0: failed calibrations never chosen; sample choice for "Fit these scans"
 
 **Requests.** (1) Guard against failed calibrations: `calibration/…_0142_p4_lima1_0000_CeO2.json` (Rwp 0.77,

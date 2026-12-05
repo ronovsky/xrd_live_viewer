@@ -225,6 +225,18 @@ def main():
         print("screenshot:", shot)
     # automatic fits of new scans: the same scan "appears" (its frames are done → quick job)
     rp.chk_sauto.setChecked(True)
+    frozen = rp.auto_job(w.sources[key])
+    check("Automatic fits frozen" in rp.lbl_scan.text() and frozen is not None, f"settings frozen: {rp.lbl_scan.text()[:90]!r}")
+    # change the tab meanwhile (another phase set, another range): automatic jobs keep the frozen setup
+    q1 = rp.spin_q1.value()
+    rp.spin_q1.setValue(7.0)
+    rp.fit_checks["Ir"].setChecked(False)
+    later = rp.auto_job(w.sources[key])
+    now = rp.scan_job(w.sources[key])
+    check(later["setup_id"] == frozen["setup_id"] and later["phases"] == ["Pt", "Ir"] and later["q_range"][1] == q1
+          and now["setup_id"] != frozen["setup_id"], "auto jobs use the frozen settings, manual jobs the current ones")
+    rp.fit_checks["Ir"].setChecked(True)
+    rp.spin_q1.setValue(q1)
     rp.sources_changed(w.sources, {key})
     check(rp.fitter.busy() or rp.fitter.queue, "new scan queued automatically")
     check(wait(lambda: not rp.fitter.busy() and not rp.fitter.queue, 120, app), "automatic fit finished")

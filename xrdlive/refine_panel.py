@@ -250,8 +250,12 @@ class RefinePanel(QtWidgets.QWidget):
         self.cmb_ssample = SampleChoice(self.win, "ref_scan_sample")
         self.btn_fit_scans = QtWidgets.QPushButton("Fit these scans")
         self.chk_sauto = QtWidgets.QCheckBox("fit every new scan automatically")
-        self.chk_sauto.setToolTip("Each new scan is fitted with the setup above; a scan still being measured is "
-                                  f"refitted as frames arrive (every {5} frames, or when it stops growing)")
+        self.chk_sauto.setToolTip("Each new scan of the chosen sample is fitted; a scan still being measured is "
+                                  f"refitted as frames arrive (every {5} frames, or when it stops growing). The "
+                                  "settings (phases, options, limits, q range, frames, sample) are frozen when you "
+                                  "tick this: change the tab freely meanwhile; untick and tick again to take the "
+                                  "current settings.")
+        self._auto_snap: Optional[dict] = None   # settings frozen for the automatic fits
         self.btn_sstop = QtWidgets.QPushButton("Stop")
         self.chk_hold = QtWidgets.QCheckBox("hold weak phases below")
         self.chk_hold.setToolTip("Second pass after the frames of a scan are fitted: in frames where a phase's "
@@ -326,10 +330,10 @@ class RefinePanel(QtWidgets.QWidget):
         self.ed_sscans.returnPressed.connect(self.fit_these_scans)
         self.btn_sstop.clicked.connect(self.fitter.stop)
         self.btn_trends.clicked.connect(self.trends.open)
-        self.chk_sauto.toggled.connect(lambda on: interlog.action("auto scan fits", "on" if on else "off"))
+        self.chk_sauto.toggled.connect(self._auto_toggled)
         self.ed_res.editingFinished.connect(lambda: self.fitter.load_saved(self.results_dir()))
         self._grow_timer = QtCore.QTimer(self, interval=20000)
-        self._grow_timer.timeout.connect(lambda: self.fitter.poll_quiet(self.win.sources, lambda src: self.scan_job(src, quiet=True)))
+        self._grow_timer.timeout.connect(lambda: self.fitter.poll_quiet(self.win.sources, self.auto_job))
         self._grow_timer.start()
 
         if self.engine is None:
@@ -383,7 +387,15 @@ class RefinePanel(QtWidgets.QWidget):
         self.spin_sp.setValue(int(s.value("ref_scan_p", 0)))
         self.spin_workers.setValue(int(s.value("ref_workers", max(1, min(4, (os.cpu_count() or 2) // 2)))))
         self.ed_sscans.setText(s.value("ref_scan_filter", "", str))
+        try:
+            self._auto_snap = json.loads(s.value("ref_auto_snap", "", str) or "null")
+        except Exception:
+            self._auto_snap = None
+        self.chk_sauto.blockSignals(True)
         self.chk_sauto.setChecked(s.value("ref_scan_auto", False, bool))
+        self.chk_sauto.blockSignals(False)
+        if self.chk_sauto.isChecked() and not self._auto_snap:
+            QtCore.QTimer.singleShot(0, lambda: self._auto_toggled(True))
         self.ed_res.setText(s.value("ref_results_dir", refine.DEFAULT_RESULTS_DIR, str))
         if self.engine is not None:
             QtCore.QTimer.singleShot(0, lambda: self.fitter.load_saved(self.results_dir()))
@@ -415,6 +427,7 @@ class RefinePanel(QtWidgets.QWidget):
         s.setValue("ref_scan_filter", self.ed_sscans.text())
         self.cmb_ssample.save()
         s.setValue("ref_scan_auto", self.chk_sauto.isChecked())
+        s.setValue("ref_auto_snap", json.dumps(self._auto_snap) if self._auto_snap else "")
         s.setValue("ref_results_dir", self.ed_res.text())
         self.trends.save_settings()
         self.scanview.save_settings()
@@ -784,13 +797,28 @@ class RefinePanel(QtWidgets.QWidget):
             self.ed_res.setText(os.path.normpath(d))
             self.fitter.load_saved(self.results_dir())
 
-    def scan_job(self, src, quiet=False) -> Optional[dict]:
-        """Job for fitting the frames of scan `src` with the current phases, options and range."""
-        names = self.fit_phases()
+    def snapshot(self) -> dict:
+        """The tab's scan-fit settings now (what a scan job is made of; frozen for automatic fits)."""
+        manual = (self.cmb_prof.currentData() or AUTO) != AUTO
+        from .seriesfilter import OPEN_SAMPLE
+        smp_choice = self.cmb_ssample.currentData() or OPEN_SAMPLE
+        if smp_choice == OPEN_SAMPLE:      # frozen: the sample open now, not whatever is browsed later
+            smp_choice = self.cmb_ssample.open_sample() or OPEN_SAMPLE
+        return dict(phases=self.fit_phases(), options=self.options(), q_range=[self.spin_q0.value(), self.spin_q1.value()],
+                    median=self.spin_med.value(), profile_path=self.active.path if (manual and self.active) else None,
+                    profile_dirs=[self.ed_dir.text().strip() or refine.DEFAULT_PROFILE_DIR],
+                    hold_weak=self.spin_hold.value() / 100.0 if self.chk_hold.isChecked() else 0.0,
+                    frames=self.ed_sframes.text().strip(), minus=self.spin_sm.value(), plus=self.spin_sp.value(),
+                    workers=self.spin_workers.value(), sample=smp_choice, phases_path=self.win.phases_path)
+
+    def scan_job(self, src, quiet=False, snap: Optional[dict] = None) -> Optional[dict]:
+        """Job for fitting the frames of scan `src` with the current settings (or a frozen `snap`)."""
+        sn = snap or self.snapshot()
+        names = list(sn["phases"])
         msg = None
         if not names:
             msg = "Tick at least one phase to fit."
-        elif self.spin_q1.value() <= self.spin_q0.value():
+        elif sn["q_range"][1] <= sn["q_range"][0]:
             msg = "q range: max must be above min."
         elif self.engine is None:
             msg = "No rietx engine."
@@ -799,24 +827,53 @@ class RefinePanel(QtWidgets.QWidget):
                 self.lbl_scan.setText(msg)
             return None
         try:
-            frames = parse_frames(self.ed_sframes.text(), src.n_frames) if self.ed_sframes.text().strip() else None
+            frames = parse_frames(sn["frames"], src.n_frames) if sn["frames"] else None
         except ValueError as e:
             self.lbl_scan.setText(str(e))
             return None
-        manual = (self.cmb_prof.currentData() or AUTO) != AUTO
-        ppath = self.active.path if (manual and self.active) else None
-        opts = self.options()
-        q_range = (self.spin_q0.value(), self.spin_q1.value())
-        setup = refine.setup_of(names, opts, q_range, self.spin_med.value(), ppath,
-                                hold_weak=self.spin_hold.value() / 100.0 if self.chk_hold.isChecked() else 0.0)
+        opts, ppath = sn["options"], sn["profile_path"]
+        q_range = tuple(sn["q_range"])
+        setup = refine.setup_of(names, opts, q_range, sn["median"], ppath, hold_weak=sn["hold_weak"])
         sid = refine.setup_id(setup)
         self.fitter.register_setup(sid, setup)
-        return dict(kind="scan", source=refine.source_to_dict(src), frames=frames, minus=self.spin_sm.value(),
-                    plus=self.spin_sp.value(), phases=names, phases_path=self.win.phases_path, options=opts,
-                    q_range=list(q_range), median=self.spin_med.value(), profile_path=ppath,
-                    profile_dirs=[self.ed_dir.text().strip() or refine.DEFAULT_PROFILE_DIR],
-                    setup=setup, setup_id=sid, label=refine.setup_label(setup),
-                    results_dir=self.results_dir(), workers=self.spin_workers.value())
+        return dict(kind="scan", source=refine.source_to_dict(src), frames=frames, minus=sn["minus"],
+                    plus=sn["plus"], phases=names, phases_path=sn.get("phases_path") or self.win.phases_path,
+                    options=opts, q_range=list(q_range), median=sn["median"], profile_path=ppath,
+                    profile_dirs=sn["profile_dirs"], setup=setup, setup_id=sid, label=refine.setup_label(setup),
+                    results_dir=self.results_dir(), workers=sn["workers"])
+
+    def _auto_toggled(self, on):
+        """Ticking 'fit every new scan automatically' freezes the settings it will use."""
+        if on:
+            self._auto_snap = self.snapshot()
+            sn = self._auto_snap
+            setup = refine.setup_of(sn["phases"], sn["options"], sn["q_range"], sn["median"], sn["profile_path"],
+                                    hold_weak=sn["hold_weak"])
+            txt = (f"Automatic fits frozen: {refine.setup_label(setup)}, frames {sn['frames'] or 'all'}, "
+                   f"sample {self.auto_sample_text()}. Untick and tick again to take the current settings.")
+            self.lbl_scan.setText(txt)
+            self.chk_sauto.setToolTip(txt)
+            interlog.action("auto scan fits", "on", txt)
+        else:
+            self._auto_snap = None
+            interlog.action("auto scan fits", "off")
+
+    def auto_sample_text(self) -> str:
+        from .seriesfilter import OPEN_SAMPLE, TICKED_SAMPLES
+        d = (self._auto_snap or {}).get("sample") or OPEN_SAMPLE
+        return {TICKED_SAMPLES: "all ticked samples", OPEN_SAMPLE: "of the open scan"}.get(d, d)
+
+    def auto_accepts(self, key: str) -> bool:
+        from .seriesfilter import OPEN_SAMPLE, TICKED_SAMPLES
+        d = (self._auto_snap or {}).get("sample") or OPEN_SAMPLE
+        if d == TICKED_SAMPLES:
+            return self.win.sample_shown(key)
+        if d == OPEN_SAMPLE:
+            return self.cmb_ssample.accepts(key)
+        return self.win.sample_of(key) == d
+
+    def auto_job(self, src) -> Optional[dict]:
+        return self.scan_job(src, quiet=True, snap=self._auto_snap)
 
     def fit_this_scan(self):
         sc = self.win.scan
@@ -869,9 +926,9 @@ class RefinePanel(QtWidgets.QWidget):
         return n
 
     def sources_changed(self, srcs, new_keys):
-        new_keys = {k for k in new_keys if self.cmb_ssample.accepts(k)}   # only the chosen sample's new scans
+        new_keys = {k for k in new_keys if self.auto_accepts(k)}   # only the frozen sample's new scans
         self.fitter.sources_changed(srcs, new_keys, self.chk_sauto.isChecked() and self.engine is not None,
-                                    lambda src: self.scan_job(src, quiet=True))
+                                    self.auto_job)
 
     # ------------------------------------------------------------------ process
     def _start_job(self, job, text):
