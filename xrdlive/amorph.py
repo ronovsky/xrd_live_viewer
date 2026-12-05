@@ -265,12 +265,30 @@ class Component:
     crystal_like: bool = False     # broad: matches a crystalline (non-polymer) phase in q 2–10 (score ≥ NANO_SCORE)
     area: float = 0.0              # ∫H dq in the q range of the fractions
     crystal_match: Optional[Match] = None   # broad: best crystalline phase in q 2–10
-    role: str = ""                 # sharp: "crystalline" / "sharp, unassigned"; broad: "crystalline (peak bases)",
-                                   # "nanocrystalline", "amorphous"
+    role: str = ""                 # sharp: "crystalline" / "sharp, unassigned" / ARTEFACT_ROLE; broad:
+                                   # "crystalline (peak bases)", "nanocrystalline", "amorphous"
+    base_role: str = ""            # role before artefact flags
+    in_artefacts: float = 0.0      # share of the component's intensity inside flagged q intervals
 
     @property
     def best(self) -> Optional[Match]:
         return self.matches[0] if self.matches else None
+
+
+ARTEFACT_ROLE = "likely artefact (mask / integration)"
+
+
+@dataclass
+class Artefact:
+    """A q interval where the pattern likely carries a detector / mask / integration feature."""
+    q0: float
+    q1: float
+    kind: str          # "frame-invariant" (1D), "masked gap", "coverage step", "attenuation step", "imprint"
+    strength: float    # relative size (fraction of the local intensity, or of the coverage / share step)
+    source: str        # "1D" or "2D"
+    note: str = ""
+    used: bool = True  # counts for the artefact share and the component roles (1D candidates only when
+                       # a 2D flag confirms them)
 
 
 @dataclass
@@ -285,6 +303,19 @@ class ScanResult:
     components: List[Component]
     resid: Dict[str, float]
     settings: dict
+    base_shares: Dict[str, np.ndarray] = field(default_factory=dict)   # before artefact flags
+    artefacts: List[Artefact] = field(default_factory=list)
+    raw_I: Optional[np.ndarray] = field(default=None, repr=False)
+    ripple: Optional[np.ndarray] = field(default=None, repr=False)      # 2D imprint ripple on q (relative)
+    artefact_parts: Optional[np.ndarray] = field(default=None, repr=False)  # (nf, nq) sharp intensity taken as artefact
+
+    def set_2d_artefacts(self, flags2d: Sequence[Artefact], ripple: Optional[np.ndarray] = None) -> None:
+        """Combine with the 2D flags and imprint ripple of a detector check (confirming 1D candidates
+        where a 2D event or a strong imprint feature overlaps them) and re-apply."""
+        own = [a for a in self.artefacts if a.source == "1D"]
+        confirm(own, flags2d)
+        self.ripple = ripple
+        apply_artefacts(self, own + list(flags2d))
 
 
 def crystal_like(match: Optional[Match], min_score: float = NANO_SCORE) -> bool:
@@ -363,7 +394,113 @@ def analyse(q, I, phases=(), windows=DEFAULT_WINDOWS, q_range=DEFAULT_QRANGE, k_
                   "nanocrystalline": broad * sh["nanocrystalline"], "amorphous": broad * sh["amorphous"]}
     else:
         shares = width_shares(fr)
+    for c in comps:
+        c.base_role = c.role
     labels, dom = classify(shares, margin)
-    return ScanResult(q, parts, fr, tot, shares, labels, dom, comps, resid,
-                      dict(windows=tuple(windows), q_range=tuple(q_range), k_sharp=k_sharp, k_broad=k_broad,
-                           q_max=q_max, margin=margin, nano_score=nano_score))
+    res = ScanResult(q, parts, fr, tot, shares, labels, dom, comps, resid,
+                     dict(windows=tuple(windows), q_range=tuple(q_range), k_sharp=k_sharp, k_broad=k_broad,
+                          q_max=q_max, margin=margin, nano_score=nano_score),
+                     {k: v.copy() for k, v in shares.items()}, [])
+    res.raw_I = I
+    apply_artefacts(res, masked_bins(q, I) + invariant_features(q, parts))
+    return res
+
+
+# ------------------------------------------------------------------ artefacts
+def intervals(q: np.ndarray, flag: np.ndarray, min_pts: int = 2, pad: float = 0.0, join: float = 0.0):
+    """[(q0, q1, i0, i1)] runs of True in flag (at least min_pts points), padded and joined."""
+    runs = []
+    f = np.concatenate([[False], np.asarray(flag, bool), [False]])
+    d = np.flatnonzero(np.diff(f.astype(int)))
+    for a, b in zip(d[::2], d[1::2]):
+        if b - a >= min_pts:
+            runs.append([float(q[a]) - pad, float(q[b - 1]) + pad, a, b])
+    out = []
+    for r in runs:
+        if out and r[0] - out[-1][1] <= join:
+            out[-1][1], out[-1][3] = r[1], r[3]
+        else:
+            out.append(r)
+    return [tuple(r) for r in out]
+
+
+def masked_bins(q, I, min_frac: float = 0.5) -> List[Artefact]:
+    """Bins empty (NaN / ≤ 0 written by pyFAI) in at least min_frac of the frames: masked gaps, certain."""
+    I = np.atleast_2d(np.asarray(I, float))
+    empty = ~(np.isfinite(I) & (I > 0))
+    frac = empty.mean(axis=0)
+    out = []
+    for q0, q1, a, b in intervals(q, frac >= min_frac, 1, pad=0.5 * float(np.median(np.diff(q))), join=0.01):
+        out.append(Artefact(q0, q1, "masked gap", float(frac[a:b].max()), "1D", "no pixels in these bins"))
+    return out
+
+
+def confirm(arts: Sequence[Artefact], by: Sequence[Artefact], tol: float = 0.01) -> None:
+    """Mark 1D frame-invariant candidates as used where a 2D flag overlaps them (within tol)."""
+    for a in arts:
+        if a.kind == "frame-invariant":
+            hit = [b for b in by if b.q0 - tol <= a.q1 and a.q0 <= b.q1 + tol]
+            a.used = bool(hit)
+            a.note = ("confirmed by 2D: " + ", ".join(sorted({b.kind for b in hit}))) if hit else \
+                "same share in every frame: detector, or scatter present at every position (cell)"
+
+
+def invariant_features(q, parts, min_rel: float = 0.05, max_spread: float = 0.25, min_frames: int = 5) -> List[Artefact]:
+    """Sharp features that are the same fraction of the pattern in every frame (1D test).
+
+    A sample feature changes along a scan (layers come and go); a detector-fixed one (a mask edge, a
+    module gap, the Soller honeycomb crossing the ring, a flat-field error) multiplies every frame the
+    same way, so sharp / I is the same in all frames. Flagged: median over frames of sharp / I ≥ min_rel
+    and its spread (MAD) ≤ max_spread × median. Needs ≥ min_frames frames.
+    """
+    X, S = np.atleast_2d(parts["total"]), np.atleast_2d(parts["sharp"])
+    if X.shape[0] < min_frames:
+        return []
+    with np.errstate(all="ignore"):
+        r = np.clip(S, 0, None) / X
+    med = np.nanmedian(r, axis=0)
+    mad = np.nanmedian(np.abs(r - med), axis=0)
+    flag = (med >= min_rel) & (mad <= max_spread * med)
+    out = []
+    for q0, q1, a, b in intervals(q, flag, 2, pad=0.5 * float(np.median(np.diff(q))), join=0.02):
+        out.append(Artefact(q0, q1, "frame-invariant", float(np.nanmax(med[a:b])), "1D",
+                            "same share in every frame: detector, or scatter present at every position (cell)",
+                            used=False))
+    return out
+
+
+def apply_artefacts(res: ScanResult, artefacts: Sequence[Artefact], min_inside: float = 0.5) -> None:
+    """Attach artefact intervals: an "artefact" share (the sharp part inside them, taken out of
+    crystalline), sharp components mostly inside them and not confidently named → ARTEFACT_ROLE,
+    and the classes again. Replaces earlier artefacts."""
+    q = res.q
+    res.artefacts = sorted(artefacts, key=lambda a: a.q0)
+    inside = np.zeros(q.size, bool)
+    for a in res.artefacts:
+        if a.used:
+            inside |= (q >= a.q0) & (q <= a.q1)
+    qa, qb = res.settings.get("q_range", DEFAULT_QRANGE)
+    m = (q >= qa) & (q <= qb)
+    S = np.clip(res.parts["sharp"], 0, None)
+    A = S * inside
+    if res.ripple is not None and np.any(res.ripple):
+        # ripple predicted for each frame: its baseline (I − sharp) × the imprint's positive ripple; the
+        # sharp intensity it explains is artefact (outside the flagged intervals, already counted)
+        P = np.clip(res.parts["total"] - S, 0, None) * np.clip(res.ripple, 0, None)[None, :]
+        A = np.where(inside, S, np.minimum(S, P))
+    res.artefact_parts = A
+    art = _integ(q, A, m) / res.total
+    sh = {k: v.copy() for k, v in res.base_shares.items()}
+    sh["crystalline"] = np.clip(sh["crystalline"] - art, 0, None)
+    sh["artefact"] = art
+    res.shares = sh
+    # per q: share of the sharp intensity (summed over frames) that is artefact
+    tmpl = A.sum(axis=0) / np.maximum(S.sum(axis=0), 1e-30) if A.any() else np.zeros(q.size)
+    for c in res.components:
+        c.role = c.base_role
+        tot = float(np.sum(c.H[m]))
+        c.in_artefacts = float(np.sum((c.H * np.clip(tmpl, 0, 1))[m]) / tot) if tot > 0 else 0.0
+        if c.kind == "sharp" and c.base_role != "crystalline" and c.in_artefacts >= min_inside:
+            c.role = ARTEFACT_ROLE
+    res.labels, res.dominance = classify(sh, res.settings.get("margin", 0.15))
+

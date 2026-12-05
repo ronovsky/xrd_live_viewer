@@ -21,13 +21,14 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt, QObject, Signal
 
 from . import amorph, amorph2d, interlog
-from . import samples as smp
+from .detview import raw_source
 
 CLASS_COLORS = {"crystalline": "#1f77b4", "nanocrystalline": "#ff7f0e", "amorphous": "#2ca02c"}
 PART_COLORS = {"sharp": "#1f77b4", "nano": "#ff7f0e", "halo": "#2ca02c", "smooth": "#d62728"}
 COMP_COLORS = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
                "#bcbd22", "#17becf", "#393b79", "#637939"]
-COMP_COLS = ["#", "Part", "Role", "Peaks at", "Best match (score, q×)", "2nd", "Crystalline q 2–10", "Maxima (Å⁻¹)"]
+ART_COLS = ["q from", "q to", "Kind", "From", "Counted", "Size", "Note"]
+COMP_COLS = ["#", "Part", "Role", "Artefact share", "Peaks at", "Best match (score, q×)", "2nd", "Crystalline q 2–10", "Maxima (Å⁻¹)"]
 
 
 class _Signals(QObject):
@@ -62,6 +63,7 @@ class AmorphWindow(QtWidgets.QWidget):
         self._rid = 0
         self._ctx2d = None        # data kept for on-demand frame statistics (binner, corr, T)
         self._xvals, self._xlabel = None, "frame"
+        self.flags2d = None       # (artefact flags, ripple on res1.q or None) of the detector check
         self.sig = _Signals()
         self.sig.done.connect(self._done)
         self.sig.failed.connect(self._failed)
@@ -229,6 +231,40 @@ class AmorphWindow(QtWidgets.QWidget):
         cw.setStretchFactor(0, 3)
         cw.setStretchFactor(1, 2)
         self.tabs.addTab(cw, "Components")
+        # artefacts
+        aw = QtWidgets.QWidget()
+        al = QtWidgets.QVBoxLayout(aw)
+        al.setContentsMargins(0, 0, 0, 0)
+        hb = QtWidgets.QHBoxLayout()
+        self.chk_bands = QtWidgets.QCheckBox("mark in the main pattern and heatmap")
+        self.chk_bands.setChecked(self.win.settings.value("am_bands", True, bool))
+        self.chk_bands.setToolTip("Shade the suspected detector / mask / integration features in the main window "
+                                  "(counted ones stronger, candidates faint)")
+        self.chk_bands.toggled.connect(self._push_bands)
+        self.chk_cand = QtWidgets.QCheckBox("show candidates")
+        self.chk_cand.setChecked(self.win.settings.value("am_cand", False, bool))
+        self.chk_cand.setToolTip("Also list / shade features that are only candidates (1D 'same in every frame' "
+                                 "not confirmed by the detector check; imprint features, whose share is counted "
+                                 "through the predicted ripple)")
+        self.chk_cand.toggled.connect(self._draw_artefacts)
+        hb.addWidget(self.chk_bands)
+        hb.addWidget(self.chk_cand)
+        hb.addStretch(1)
+        al.addLayout(hb)
+        self.lbl_art = QtWidgets.QLabel("")
+        self.lbl_art.setWordWrap(True)
+        self.lbl_art.setTextFormat(Qt.RichText)
+        al.addWidget(self.lbl_art)
+        self.tbl_art = QtWidgets.QTableWidget(0, len(ART_COLS))
+        self.tbl_art.setHorizontalHeaderLabels(ART_COLS)
+        self.tbl_art.verticalHeader().setVisible(False)
+        self.tbl_art.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.tbl_art.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.tbl_art.horizontalHeader().setStretchLastSection(True)
+        self.tbl_art.setToolTip("Double-click: zoom the main pattern there (and show the ring in the detector image)")
+        self.tbl_art.cellDoubleClicked.connect(self._goto_artefact)
+        al.addWidget(self.tbl_art, 1)
+        self.tabs.addTab(aw, "Artefacts")
         # detector
         dw = QtWidgets.QSplitter(Qt.Horizontal)
         left = QtWidgets.QWidget()
@@ -295,6 +331,8 @@ class AmorphWindow(QtWidgets.QWidget):
         s.setValue("am_ref", self.spin_ref.value())
         s.setValue("am_maskdir", self.ed_maskdir.text())
         s.setValue("am_geometry", self.saveGeometry())
+        s.setValue("am_bands", self.chk_bands.isChecked())
+        s.setValue("am_cand", self.chk_cand.isChecked())
 
     def open(self):
         self.show()
@@ -321,9 +359,11 @@ class AmorphWindow(QtWidgets.QWidget):
         if self.sig1 is not None and self.sig1[0] != scan.key:
             self.res1 = self.sig1 = None
             self._clear_1d()
+            self.win.set_artefact_bands([])
         if self.sig2 is not None and self.sig2[0] != scan.key:
             self.res2 = self.sig2 = None
             self._ctx2d = None
+            self.flags2d = None
             self._clear_2d()
         self._update_buttons()
         if not self.isVisible():
@@ -386,6 +426,8 @@ class AmorphWindow(QtWidgets.QWidget):
         self.pw_frame.clear()
         self.pw_comp.clear()
         self.tbl.setRowCount(0)
+        self.tbl_art.setRowCount(0)
+        self.lbl_art.setText("")
         self.lbl_frame.setText("")
 
     def _draw_1d(self):
@@ -399,6 +441,9 @@ class AmorphWindow(QtWidgets.QWidget):
         for k, lab in (("sharp", "sharp"), ("nano", "medium"), ("halo", "broad")):
             self.p_cls.plot(x, r.fractions[k], pen=pg.mkPen(PART_COLORS[k], width=1, style=Qt.DotLine),
                             name=f"width: {lab}")
+        if "artefact" in r.shares:
+            self.p_cls.plot(x, r.shares["artefact"], pen=pg.mkPen("#7f7f7f", width=1.8, style=Qt.DashDotLine),
+                            name="suspected artefact")
         self.p_cls.setLabel("bottom", self._xlabel)
         Wmax = max((c.W.max() for c in r.components), default=1.0) or 1.0
         for j, c in enumerate(r.components):
@@ -419,7 +464,7 @@ class AmorphWindow(QtWidgets.QWidget):
         self.tbl.setRowCount(len(r.components))
         for j, c in enumerate(r.components):
             m = c.matches
-            vals = [f"C{j + 1}", c.kind, c.role, f"{x[c.peak_frame]:.4g}",
+            vals = [f"C{j + 1}", c.kind, c.role, f"{100 * c.in_artefacts:.0f} %", f"{x[c.peak_frame]:.4g}",
                     f"{m[0].name} {m[0].score:.2f} ×{m[0].stretch:.3f}" if m else "",
                     f"{m[1].name} {m[1].score:.2f}" if len(m) > 1 else "",
                     f"{c.crystal_match.name} {c.crystal_match.score:.2f}" if c.crystal_match else "",
@@ -430,7 +475,55 @@ class AmorphWindow(QtWidgets.QWidget):
                     it.setForeground(QtGui.QColor(COMP_COLORS[j % len(COMP_COLORS)]))
                 self.tbl.setItem(j, k, it)
         self.tbl.resizeColumnsToContents()
+        self._draw_artefacts()
         self.update_current()
+
+    def _shown_artefacts(self):
+        r = self.res1
+        if r is None:
+            return []
+        cand = self.chk_cand.isChecked()
+        return [a for a in r.artefacts if a.used or cand]
+
+    def _draw_artefacts(self):
+        r = self.res1
+        arts = self._shown_artefacts()
+        self.tbl_art.setRowCount(len(arts))
+        for i, a in enumerate(arts):
+            vals = [f"{a.q0:.3f}", f"{a.q1:.3f}", a.kind, a.source, "yes" if a.used else "candidate",
+                    f"{100 * a.strength:.1f} %", a.note]
+            for k, v in enumerate(vals):
+                it = QtWidgets.QTableWidgetItem(v)
+                if k == 2:
+                    it.setForeground(QtGui.QColor(*self.win.ARTEFACT_COLORS.get(a.kind, (90, 90, 90))))
+                self.tbl_art.setItem(i, k, it)
+        self.tbl_art.resizeColumnsToContents()
+        if r is not None:
+            n_used = sum(a.used for a in r.artefacts)
+            n_c = sum(not a.used for a in r.artefacts)
+            ma = float(np.nanmax(r.shares["artefact"])) if "artefact" in r.shares else 0.0
+            how = ("2D detector check included: masked gaps, coverage / attenuation steps, the honeycomb "
+                   "ripple predicted for every frame" if r.ripple is not None else
+                   "1D only (bins without pixels; 'same in every frame' candidates): run the <b>detector "
+                   "check</b> to confirm candidates and count the honeycomb ripple")
+            self.lbl_art.setText(f"{n_used} counted, {n_c} candidate(s). Suspected artefact: up to "
+                                 f"<b>{100 * ma:.1f} %</b> of a frame's intensity (taken out of 'crystalline'). {how}.")
+        self._push_bands()
+
+    def _push_bands(self):
+        on = self.chk_bands.isChecked() and self.res1 is not None
+        self.win.set_artefact_bands([(a.q0, a.q1, a.kind, a.used) for a in self._shown_artefacts()] if on else [])
+
+    def _goto_artefact(self, row, _col):
+        arts = self._shown_artefacts()
+        if not (0 <= row < len(arts)):
+            return
+        a = arts[row]
+        qc, w = 0.5 * (a.q0 + a.q1), max(0.4, 6 * (a.q1 - a.q0))
+        self.win.vb1.setXRange(qc - w / 2, qc + w / 2, padding=0)
+        dv = getattr(self.win, "detview", None)
+        if dv is not None and dv.isVisible():
+            dv.show_q(qc)
 
     @staticmethod
     def _comp_short(j, c) -> str:
@@ -468,6 +561,15 @@ class AmorphWindow(QtWidgets.QWidget):
                            name="+ medium (I − sharp)")
         self.pw_frame.plot(q, y(P["smooth"] + P["halo"]), pen=pg.mkPen(PART_COLORS["halo"], width=1.5), name="+ broad")
         self.pw_frame.plot(q, y(P["smooth"]), pen=pg.mkPen(PART_COLORS["smooth"], width=1.5), name="background")
+        if r.artefact_parts is not None and np.any(r.artefact_parts[f]):
+            self.pw_frame.plot(q, y(P["total"] - r.artefact_parts[f]), pen=pg.mkPen("#7f7f7f", width=1.2),
+                               name="I − suspected artefact")
+        for a in self._shown_artefacts():
+            rgb = self.win.ARTEFACT_COLORS.get(a.kind, (120, 120, 120))
+            it = pg.LinearRegionItem((a.q0, max(a.q1, a.q0 + 1e-3)), movable=False,
+                                     brush=pg.mkBrush(*rgb, 60 if a.used else 25), pen=pg.mkPen(None))
+            it.setZValue(-20)
+            self.pw_frame.addItem(it)
         self.pw_frame.setTitle(f"frame {f}: {r.labels[f]}")
 
     def update_current(self):
@@ -485,30 +587,28 @@ class AmorphWindow(QtWidgets.QWidget):
             fr = r.fractions
             txt = (f"<b>Frame {f}</b>: <b>{r.labels[f]}</b><br>"
                    + "<br>".join(f"<span style='color:{CLASS_COLORS[c]}'>{c}</span> {sh[c]:.2f}" for c in amorph.CLASSES)
+                   + (f"<br><span style='color:#7f7f7f'>suspected artefact</span> {r.shares['artefact'][f]:.3f}"
+                      if "artefact" in r.shares else "")
                    + f"<br><span style='color:#666'>width split: sharp {fr['sharp'][f]:.2f}, medium {fr['nano'][f]:.2f}, "
                      f"broad {fr['halo'][f]:.2f}, background {fr['smooth'][f]:.2f}</span>")
-            if self.res2 is not None and f in self.res2.frame_stats:
-                fs = self.res2.frame_stats[f]
+            sc = self.win.scan
+            pt = int(sc.frame_idx[f]) if sc is not None and f < len(sc.frame_idx) else f
+            if self.res2 is not None and pt in self.res2.frame_stats:
+                fs = self.res2.frame_stats[pt]
                 txt += f"<br>2D: spot index {fs.spot_index:.3f}, texture {fs.texture_index:.3f}"
             self.lbl_frame.setText(txt)
             self._draw_frame()
         self._draw_ring_stats()
 
     # ------------------------------------------------------------------ 2D
-    def _master(self, key):
-        sample, dataset, n = smp.parse_key(key)
-        st = (getattr(self.win, "structure", {}) or {}).get(self.win.sample_of(key)) or {}
-        path = (st.get("datasets") or {}).get(dataset) or ""
-        return path, n
-
     def run_2d(self):
         sc = self.win.scan
         if sc is None or self._busy["2d"] is not None:
             return
-        master, n = self._master(sc.key)
-        if not master:
-            self.lbl_status.setText("No master file for this scan's dataset (RAW_DATA not found: see the samples "
-                                    "panel / RAW folder setting).")
+        try:
+            master, n, det = raw_source(self.win, sc)
+        except ValueError as e:
+            self.lbl_status.setText(str(e))
             return
         try:
             geom = amorph2d.Geometry.from_meta(sc.meta)
@@ -518,7 +618,6 @@ class AmorphWindow(QtWidgets.QWidget):
         mref = sc.meta.get("mask_file", "") or (sc.masks[0] if sc.masks else "")
         extra = [self.ed_maskdir.text().strip()] if self.ed_maskdir.text().strip() else []
         cur = int(self.win.frame)
-        det = amorph2d.detector_name(sc.key)
         nsamp, nref = self.spin_nfr.value(), self.spin_ref.value()
         fidx = np.array(sc.frame_idx)
         src_path = sc.source.path
@@ -674,6 +773,9 @@ class AmorphWindow(QtWidgets.QWidget):
             if self._xvals is None:
                 self._xvals = np.arange(nfr, dtype=float)
             r = res
+            if self.flags2d is not None and self.sig2 is not None and self.sig2[0] == key:
+                flags, _ = self.flags2d
+                r.set_2d_artefacts(flags, amorph2d.ripple(self.res2, r.q))
             nsh = sum(c.kind == "sharp" for c in r.components)
             self.lbl_status.setText(f"{key}: {nfr} frames analysed in {r.settings.get('seconds', 0):.1f} s; "
                                     f"NMF residual sharp {r.resid.get('sharp', float('nan')):.3f}, "
@@ -695,6 +797,11 @@ class AmorphWindow(QtWidgets.QWidget):
                 return
             self.res2, self._ctx2d = res
             self.sig2 = (key, nfr)
+            flags = amorph2d.artefact_flags(self.res2)
+            self.flags2d = (flags, None)
+            if self.res1 is not None and self.sig1 is not None and self.sig1[0] == key:
+                self.res1.set_2d_artefacts(flags, amorph2d.ripple(self.res2, self.res1.q))
+                self._draw_1d()
             self.lbl_status.setText(f"Detector check of {key} done ({self.res2.notes[-1]})")
             interlog.action("phase character: detector check done", key,
                             f"honeycomb {self.res2.honeycomb_rms:.3f}, ripple {self.res2.ripple_rms:.3f}, "
@@ -753,7 +860,7 @@ class AmorphWindow(QtWidgets.QWidget):
                 w.writerow([f"# settings: {r.settings}"])
                 x = self._x()
                 head = ["frame", self._xlabel, "class", "dominance"] + list(amorph.CLASSES) + \
-                       ["width_sharp", "width_medium", "width_broad", "background", "total_I"] + \
+                       ["artefact", "width_sharp", "width_medium", "width_broad", "background", "total_I"] + \
                        [f"C{j + 1}_{c.kind}" for j, c in enumerate(r.components)]
                 if d is not None:
                     head += ["spot_index", "texture_index"]
@@ -761,6 +868,7 @@ class AmorphWindow(QtWidgets.QWidget):
                 for i in range(len(r.labels)):
                     row = [i, f"{x[i]:.6g}", r.labels[i], f"{r.dominance[i]:.4f}"]
                     row += [f"{r.shares[c][i]:.5f}" for c in amorph.CLASSES]
+                    row += [f"{r.shares.get('artefact', np.zeros(len(r.labels)))[i]:.5f}"]
                     row += [f"{r.fractions[k][i]:.5f}" for k in amorph.PARTS] + [f"{r.total[i]:.6g}"]
                     row += [f"{c.W[i]:.6g}" for c in r.components]
                     if d is not None:
@@ -772,11 +880,16 @@ class AmorphWindow(QtWidgets.QWidget):
                 w.writerow(["# components"] + COMP_COLS[1:])
                 for j, c in enumerate(r.components):
                     m = c.matches
-                    w.writerow([f"C{j + 1}", c.kind, c.role, f"{x[c.peak_frame]:.6g}",
+                    w.writerow([f"C{j + 1}", c.kind, c.role, f"{c.in_artefacts:.3f}", f"{x[c.peak_frame]:.6g}",
                                 f"{m[0].name} {m[0].score:.3f} x{m[0].stretch:.4f}" if m else "",
                                 f"{m[1].name} {m[1].score:.3f}" if len(m) > 1 else "",
                                 f"{c.crystal_match.name} {c.crystal_match.score:.3f}" if c.crystal_match else "",
                                 " ".join(f"{a:.3f}" for a, _ in c.maxima)])
+                w.writerow([])
+                w.writerow(["# suspected artefacts", *ART_COLS])
+                for a in r.artefacts:
+                    w.writerow(["", f"{a.q0:.4f}", f"{a.q1:.4f}", a.kind, a.source, "yes" if a.used else "candidate",
+                                f"{a.strength:.4f}", a.note])
             if d is not None:
                 w.writerow([])
                 w.writerow(["# detector check", f"mask {d.mask_path}", f"honeycomb_rms {d.honeycomb_rms:.4f}",

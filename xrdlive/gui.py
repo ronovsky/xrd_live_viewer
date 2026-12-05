@@ -26,6 +26,7 @@ from .motoraxis import MotorAxis
 from .refine_panel import RefinePanel
 from .fitwin import FitWindow
 from .amorphwin import AmorphWindow
+from .detview import DetectorWindow
 from .widgets import (SORT_ROLE, Section, SectionStack, SortTreeItem, adjustable_columns, fit_columns,
                       save_columns, thick_edges)
 
@@ -569,11 +570,17 @@ class MainWindow(QtWidgets.QMainWindow):
                                    "for every new scan, and plot FWHM and amplitude against the scan number")
         self.btn_fitwin.clicked.connect(lambda: self.fitwin.open())
         self.amorphwin = AmorphWindow(self)
+        self.detview = DetectorWindow(self)
         self.btn_amorph = QtWidgets.QPushButton("Phase character — crystalline / amorphous… (A)")
         self.btn_amorph.setToolTip("Open the phase-character window: crystalline, nanocrystalline and amorphous shares "
                                    "of every frame (a depth profile), the components found across the scan with "
                                    "their best stick phases, and a detector check from the RAW 2D frames")
         self.btn_amorph.clicked.connect(lambda: self.amorphwin.open())
+        self.btn_detview = QtWidgets.QPushButton("Detector image (2D) — with / without mask… (D)")
+        self.btn_detview.setToolTip("Open the RAW 2D frame of the frame shown here (follows the slider): mask off / "
+                                    "overlay / hidden, ÷ transmission map, cake (q × χ) linked to the pattern, rings "
+                                    "of the reference phases, suspected artefacts and the q under the mouse")
+        self.btn_detview.clicked.connect(lambda: self.detview.open())
 
         g = QtWidgets.QWidget()
         pv = QtWidgets.QVBoxLayout(g)
@@ -621,6 +628,7 @@ class MainWindow(QtWidgets.QMainWindow):
         fl.setContentsMargins(0, 2, 0, 2)
         fl.addWidget(self.btn_fitwin)
         fl.addWidget(self.btn_amorph)
+        fl.addWidget(self.btn_detview)
         fb.setMaximumHeight(fb.sizeHint().height())
 
         panel = QtWidgets.QWidget()
@@ -712,7 +720,8 @@ class MainWindow(QtWidgets.QMainWindow):
                         (Qt.Key_Space, lambda: self.btn_play.toggle()),
                         (Qt.Key_P, lambda: self.compare.pin_current()),
                         (Qt.Key_F, lambda: self.fitwin.open()),
-                        (Qt.Key_A, lambda: self.amorphwin.open())):
+                        (Qt.Key_A, lambda: self.amorphwin.open()),
+                        (Qt.Key_D, lambda: self.detview.open())):
             sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
             ks = QtGui.QKeySequence(key).toString()
             sc.activated.connect(lambda fn=fn, ks=ks: (interlog.action("key", ks), fn()))
@@ -819,6 +828,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.compare.save_pins()
         self.fitwin.save_settings()
         self.amorphwin.save_settings()
+        self.detview.save_settings()
         self.refine_panel.save_settings()
 
     # ------------------------------------------------------------------ interaction log
@@ -1290,6 +1300,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.compare.scan_updated(scan)
         self.fitwin.scan_updated(scan)
         self.amorphwin.scan_updated(scan)
+        self.detview.scan_updated(scan)
 
     # ------------------------------------------------------------------ processing
     def _filled(self):
@@ -1603,6 +1614,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.refine_panel.show_overlay()
         self.fitwin.update_current()
         self.amorphwin.update_current()
+        self.detview.update_current()
         self._auto_y()
 
     def _show_mask(self):
@@ -1718,6 +1730,25 @@ class MainWindow(QtWidgets.QMainWindow):
         min I and the phase's own setting."""
         return max(self.spin_minI.value(), self.phase_min.get(name, 0.0))
 
+    ARTEFACT_COLORS = {"masked gap": (120, 120, 120), "coverage step": (255, 140, 0),
+                       "attenuation step": (230, 80, 0), "frame-invariant": (150, 60, 200), "imprint": (220, 60, 160)}
+
+    def set_artefact_bands(self, bands):
+        """Shade suspected detector / mask / integration features: [(q0, q1, kind, used)] in the
+        pattern and the heatmap (used ones stronger). Empty list clears."""
+        for plot, it in getattr(self, "artefact_items", []):
+            plot.removeItem(it)
+        self.artefact_items = []
+        for q0, q1, kind, used in bands:
+            rgb = self.ARTEFACT_COLORS.get(kind, (120, 120, 120))
+            for plot in (self.p1, self.p3):
+                it = pg.LinearRegionItem((q0, max(q1, q0 + 1e-3)), movable=False,
+                                         brush=pg.mkBrush(*rgb, 60 if used else 25), pen=pg.mkPen(None))
+                it.setZValue(-20)
+                it.setToolTip(f"suspected {kind}: q {q0:.3f}–{q1:.3f} Å⁻¹" + ("" if used else " (candidate)"))
+                plot.addItem(it, ignoreBounds=True)
+                self.artefact_items.append((plot, it))
+
     def _enabled_phases(self):
         return [p for p in self.phases if self.phase_checks.get(p.name) and self.phase_checks[p.name].isChecked()]
 
@@ -1787,6 +1818,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.p2.setYRange(0, max(1, len(on)), padding=0.02)
         self._apply_line_width(lw)
         self._layout_labels()
+        if getattr(self, "detview", None) is not None:
+            self.detview.phases_changed()
 
     def _apply_line_width(self, lw: float):
         """Frame markers drawn as thick as the reference lines (heatmap: current frame and the

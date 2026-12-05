@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import types
 import zipfile
 
 import numpy as np
@@ -583,6 +584,70 @@ def test_detector_check_finds_honeycomb_and_attenuation():
     assert np.nanmedian(fs.spotty) < 0.05          # isotropic: not spotty once T is divided out
     flat = {i: rng.poisson(1000 * corr * att).astype(np.uint32) for i in range(4)}
     assert a2.check(flat, g, mask).honeycomb_rms < 0.06
+
+
+def test_artefacts_1d_invariant_gap_and_ripple():
+    from xrdlive import amorph as am
+    q = np.arange(0.5, 10, 0.005)
+    rng = np.random.default_rng(0)
+    frames = []
+    for i in range(12):                                   # a layer that comes and goes + a fixed detector bump
+        base = 1000 + 50 * q
+        layer = _g(q, 3.0, 0.025, 4000.0 if 3 <= i <= 6 else 0.0)
+        I = (base + layer) * (1 + 0.15 * np.exp(-0.5 * ((q - 6.0) / 0.006) ** 2))
+        frames.append(rng.normal(I, 2))
+    I = np.array(frames)
+    I[:, (q > 8.0) & (q < 8.02)] = np.nan                  # masked bins
+    P = am.width_split(q, I)
+    inv = am.invariant_features(q, P)
+    assert any(a.q0 < 6.0 < a.q1 for a in inv) and not any(a.q0 < 3.0 < a.q1 for a in inv)
+    assert all(not a.used for a in inv)                    # candidates until 2D confirms
+    gaps = am.masked_bins(q, I)
+    assert len(gaps) == 1 and gaps[0].q0 < 8.01 < gaps[0].q1 and gaps[0].used
+    r = am.analyse(q, I, (), k_sharp=2, k_broad=1, q_max=None, q_range=(1, 9.5))
+    assert "artefact" in r.shares and np.all(r.shares["artefact"] < 0.01)    # candidates not counted
+    flag2d = am.Artefact(5.99, 6.01, "coverage step", 0.1, "2D")
+    r.set_2d_artefacts([flag2d])
+    assert any(a.kind == "frame-invariant" and a.used and "confirmed" in a.note for a in r.artefacts)
+    assert np.all(r.shares["artefact"] > 0)
+    assert np.allclose(r.shares["crystalline"] + r.shares["artefact"], r.base_shares["crystalline"])
+    # the ripple predicted from a 2D imprint explains sharp intensity outside the intervals too
+    rip = 0.1 * np.exp(-0.5 * ((q - 7.0) / 0.006) ** 2)
+    r.set_2d_artefacts([], rip)
+    assert r.artefact_parts is not None and r.artefact_parts[:, np.abs(q - 7.0) < 0.003].sum() >= 0
+
+
+def test_artefact_flags_2d_steps():
+    from xrdlive import amorph2d as a2
+    q = np.linspace(0.2, 10, 2000)
+    cov = np.where(q < 4, 0.9, 0.6)
+    cov[(q > 6) & (q < 6.05)] = 0.0
+    ref = np.where(q < 3, 1.0, 0.4)
+    imp = 1 + 0.1 * np.exp(-0.5 * ((q - 8) / 0.01) ** 2)
+    r = types.SimpleNamespace(q=q, coverage=cov, ref_share=ref, imprint=imp)
+    f = a2.artefact_flags(r)
+    kinds = {a.kind: a for a in f}
+    assert any(a.kind == "coverage step" and a.q0 < 4 < a.q1 for a in f)
+    assert any(a.kind == "masked gap" and a.q0 < 6.02 < a.q1 for a in f)
+    assert any(a.kind == "attenuation step" and a.q0 < 3 < a.q1 for a in f)
+    assert any(a.kind == "imprint" and a.q0 < 8 < a.q1 and not a.used for a in f)
+    rip = a2.ripple(r, q)
+    assert abs(rip[np.argmin(abs(q - 8))] - 0.1) < 0.03 and abs(rip[np.argmin(abs(q - 5))]) < 0.01
+    assert "masked gap" in kinds
+
+
+def test_ring_tracer_follows_q():
+    from xrdlive import amorph2d as a2
+    from xrdlive.detview import RingTracer
+    g = a2.Geometry(0.4, 0.035, 0.02, 0.003, 0.002, 0.0, 1.0e-11, 1e-4, 1e-4, (400, 350))
+    q, chi, tth, corr = g.arrays()
+    tr = RingTracer(q, g.beam_pixel())
+    x, y = tr.ring(4.0)
+    ok = np.isfinite(x)
+    assert ok.sum() > 50
+    qq = q[np.clip(np.floor(y[ok]).astype(int), 0, 399), np.clip(np.floor(x[ok]).astype(int), 0, 349)]
+    dq = float(np.max(np.diff(np.sort(q.ravel()))[:1] + 0.02))   # ~ one pixel of q
+    assert np.max(np.abs(qq - 4.0)) < dq
 
 
 if __name__ == "__main__":

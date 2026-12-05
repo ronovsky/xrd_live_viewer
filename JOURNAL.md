@@ -4,6 +4,46 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.27.0: suspected mask / integration artefacts; detector image window
+
+**Request.** (1) Can the phase-character module flag features most likely caused by the mask / the
+integration of the 2D detector? (2) Open and show the 2D image of the shown scan with and without the mask
+— "not sure what exactly; suggest the most user-friendly, fluent solution". (3) Delete `.venv-refine`
+(done: 1.0 GB; nothing in the repository needs it).
+
+**Artefacts (B21).** First try: per-q 2D flags wherever the imprint (ring mean of T) has narrow structure
+→ 112 intervals covering most of q, Ti rings included (textured rings contaminate T), and 16 % of a Ti
+frame called artefact. The honeycomb ripple is everywhere (7–8 % rms), so intervals are the wrong tool for
+it. Now: discrete events as intervals (masked gaps, coverage steps where a ring enters / leaves a module gap
+or the detector edge, attenuation steps where it leaves the unshadowed rows) and the ripple *predicted* for
+each frame, baseline × positive imprint ripple, counting only the sharp intensity it explains. 1D-only test
+("same share of the pattern in every frame"): on scan 54 (6 mm overview) it hits exactly the gaps 2.1,
+3.45, 6.5, 9.3, 12.6 Å⁻¹, but on scans 1 and 2 it also hits real scatter present at every depth (a Ti plate
+spanning the scan, the 0.33 Å⁻¹ peak), so it is a candidate until a 2D event confirms it. Component
+artefact share: first the frame median of artefact ÷ sharp (absent components looked 100 % artefact), now
+intensity-weighted (Σ frames). Scan 1 with the detector check: suspected artefact 1.1–1.5 % of a frame's
+intensity; Ti components 8–12 %, the two unassigned sharp components 29 % and 35 % (kept unassigned, the
+share shown); gap 6.51 Å⁻¹ counted from the 1D data alone.
+
+**Detector image (B22), the proposal implemented.** One window that follows the main slider (no extra
+choosing): the RAW frame with the mask off / as a red overlay / hidden, log or linear, ÷ T once a detector
+check exists; a cake tab whose q axis is linked to the main pattern, so zooming a feature in 1D shows where
+around the ring it comes from; rings for the enabled phases, the suspected artefacts and the q under the
+mouse (pattern, image or cake); hover readout of pixel / counts / q / χ / masked / T. Frames are read in a
+thread with only the newest request kept, so dragging the slider stays fluent (35 ms per frame; first
+frame ≈ 1.6 s for the geometry and ring tables). Rings are traced on 720 rays from the beam centre (fast for
+any number of rings; pyqtgraph's isocurve would be slow on 4.5 Mpx); they lie within a pixel of their q
+(1 px ≈ 0.0125 Å⁻¹ at q 2.8, 225 px from the beam). Not done: averaging several RAW frames like the main
+window's −/+ window (shows the frame at the slider).
+
+**Tests.** test_core 38 OK (new: 1D invariant / gap / confirmation / ripple, 2D steps and ripple, ring
+tracer). detview_test (new) ALL OK on sample 06 scan 1 (ring contrast 23.2 image vs 22.9 1D at 2.82 Å⁻¹;
+79 688 masked pixels with counts shown with the mask off). amorph_test ALL OK (profile now 7 curves, 1D
+artefacts before the check). smoke, live, compare, fit, layout, yrange, log, scanfit, samples, series,
+refine_gui, phasemin OK — all in `.venv`. Not checked on a real screen (offscreen only).
+
+---
+
 ## 2026-12-05 — v0.26.0: per-phase minimum intensity of the reference lines; refine_gui_test failure explained
 
 **Request.** (1) Why were the tests run with `.venv-refine` (discontinued in v0.23)? (2) Look into the

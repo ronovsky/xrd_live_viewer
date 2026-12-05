@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.26.0** (2026-12-05)
+Version covered: **0.27.0** (2026-12-05)
 
 ---
 
@@ -417,6 +417,44 @@ scatter around the ring beyond Poisson (robust, after a 31-bin running median) �
 spread of that running median ÷ ring median; per frame a spot index and a texture index = their medians
 over the frame's Bragg rings (ring median > 1.2 × its SNIP background). Computed for the frames read by the
 check; *Rings of current frame* adds the current frame.
+*Suspected artefacts (mask / integration):* q intervals, each with kind, source, size and whether it is
+*counted*. From 1D (always): **masked gap** = bins empty (≤ 0) in ≥ half the frames (counted);
+**frame-invariant** = sharp features that are the same share of the pattern in every frame (median over
+frames of sharp ÷ I ≥ 5 %, MAD ≤ 25 % of it, ≥ 5 frames) — a candidate only: detector-fixed, *or* scatter
+present at every position of the scan (cell windows, a layer spanning the scan). From the detector check:
+**masked gap** (rings without valid pixels or < 30 % of the coverage around them), **coverage step** (the
+ring's share on the detector changes by > 0.05 within ±2 bins: a module gap or the detector edge),
+**attenuation step** (the ring's share in the reference rows changes by > 0.08) — counted; **imprint**
+(narrow features of the 1D imprint of 6–25 %; listed, not counted: the imprint is counted as a whole, see
+below). A frame-invariant candidate overlapping a 2D flag (±0.01 Å⁻¹) becomes counted ("confirmed by 2D").
+The detector check also gives the *ripple* = imprint ÷ its σ 0.05 Å⁻¹ smoothing − 1 (2000 ring bins;
+|values| > 0.25 set to 0: taken for textured sample rings in T). Per frame, the **suspected artefact**
+share = the sharp intensity inside counted intervals + outside them the sharp intensity explained by the
+predicted ripple, min(sharp, (I − sharp) × max(ripple, 0)); it is taken out of *crystalline* (the classes
+are recomputed). Each component gets its artefact share (sharp intensity summed over frames, per q); a
+sharp component not confidently named with ≥ 50 % becomes *likely artefact (mask / integration)*.
+Shown in: the *Artefacts* tab (table; *show candidates*; *mark in the main pattern and heatmap* — shaded
+bands, counted stronger, candidates faint, colour per kind; double-click zooms the main pattern there
+and draws the ring in the detector image), the profile ("suspected artefact"), the Frame tab (bands and
+I − suspected artefact), the components table and the CSV. Results without a detector check use the 1D
+flags only (the text says so).
+
+**B22 — Detector image** (*Detector image (2D) — with / without mask…*, key D; `xrdlive/detview.py`). A
+window with the RAW frame behind the frame shown in the main window; it follows the scan and the slider
+(frames read through the Bliss master in a worker thread; while one is read, only the newest request is
+kept, so dragging stays fluent; the first frame of a geometry also builds q, χ and the ring tables, ≈ 1–2 s).
+*Detector* tab: the frame (flag values ≥ 2³¹ hidden) with **mask off**, **mask as red overlay** or **hide
+masked pixels**; log or linear; **÷ T** (enabled once the Phase character window has a detector check of
+this scan: removes the honeycomb and the upper rows' attenuation); a histogram / colour-level widget
+(levels from the 1–99.7 percentiles of the unmasked pixels when the scan, scale or ÷ T changes; *Auto
+levels*). *Cake (q × χ)* tab: mean of the solid-angle / polarisation corrected unmasked pixels in
+1500 q × 360 χ bins (÷ T too when ticked); *link cake q to the pattern* (default on) ties its q axis to the
+main pattern. Rings: **phase rings** of the reference phases enabled in the main window with I_rel ≥
+max(their threshold B10, 15 %) (lines in the cake), **artefact rings** at the suspected artefacts of B21
+(bands in the cake), and a dashed ring (and cake line) at the q under the mouse in the main pattern, the
+detector image or the cake. Rings are traced on 720 rays from the beam centre (within a pixel of the
+exact q). Hover text: row, column, counts, q, d, χ, masked or not, flag, T. Mask: the file in the
+frame's header, found as in B21. Mask, scale, rings and link are remembered.
 
 **B12 — Persistence.** Folder, options, enabled phases, q range and window layout are
 stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
@@ -679,7 +717,7 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 
 | Check | Command |
 |---|---|
-| Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM, peak normalization, Gaussian peak fit B16, scan-number sort, width split / NMF / stick matching / classes / geometry / EDF / ring median / detector check B21) | `python tests/test_core.py` or `python -m pytest -q` |
+| Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM, peak normalization, Gaussian peak fit B16, scan-number sort, width split / NMF / stick matching / classes / geometry / EDF / ring median / detector check / artefacts 1D and 2D B21, ring tracing B22) | `python tests/test_core.py` or `python -m pytest -q` |
 | Calibration and Le Bail (R3, R5, R6), with rietx | `.venv\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame, Rietveld weight fractions (or the reason there are none) (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
 | Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans, slider on its own line, pins of the last session: prompt, Load, Not now) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
@@ -691,5 +729,6 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |
 | Trend series per position and left-out scans B20 (peak fit and Refinement trends: split, positions shown, typed and right-click leave-out, aborted scans, heatmap grid with columns filled per position, two samples) | `python tools/series_test.py <PROCESSED sample folder> <other scan.zip> <profile folder>` |
 | Per-phase min I B10 (lines, heatmap, stick strip, hkl labels, hover follow the phase's threshold; larger of global and per-phase; per phase; kept over Reload and a restart) | `python tools/phasemin_test.py <scan.zip>` |
+| Detector image B22 and artefacts B21 (RAW frame of the shown frame, mask from the header, ring contrast as in the 1D pattern, mask off / overlay / hidden, phase rings within a pixel, cake q linked to the pattern, cursor ring, slider dragged 10→24 ends on 24, ÷ T after a detector check, artefact rings and bands, Artefacts tab, masked gap at 6.51, double-click goes there) | `python tools/detview_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
 | Phase character B21 (Ti layers as sharp components, Pt catalyst layer nanocrystalline, Ti peak bases crystalline, ionomer halo amorphous, crystalline → amorphous depth profile on the motor axis, frame cursor, detector check: mask found, honeycomb, module-row attenuation, ripple, ring statistics on demand, spottier Ti frame, EDF round trip, CSV, results dropped on another scan) | `python tools/amorph_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
 | Samples and positions B19 (positions from the RAW master, shifted ranges merged, motor tooltips and line under the slider, Pos. / Command columns, samples list, hiding, per-sample *Fit these scans*, peak fit and new-scan hooks, remembered) | `python tools/samples_test.py <PROCESSED sample folder> <other scan.zip>` |

@@ -93,8 +93,10 @@ def main():
           f"profile against the motor: {aw._xlabel}, {aw._xvals[0]:.4f}")
     tot = sum(r.fractions[k] for k in amorph.PARTS)
     check(np.allclose(tot, 1, atol=1e-6), "width parts add up to the pattern")
-    check(len(aw.p_cls.listDataItems()) == 6 and len(aw.p_cmp.listDataItems()) == len(r.components),
-          "profile plots drawn")
+    check(len(aw.p_cls.listDataItems()) == 7 and len(aw.p_cmp.listDataItems()) == len(r.components),
+          "profile plots drawn (3 classes, 3 width parts, suspected artefact)")
+    check(any(a.kind == "masked gap" and a.used for a in r.artefacts) and aw.tbl_art.rowCount() > 0
+          and "1D only" in aw.lbl_art.text(), f"1D artefacts before the detector check: {aw.tbl_art.rowCount()} rows")
     check(aw.tbl.rowCount() == len(r.components), "components table filled")
     check("crystalline" in aw.lbl_frame.text(), f"current frame label: {aw.lbl_frame.text()[:60]}")
     # frame follows the main slider

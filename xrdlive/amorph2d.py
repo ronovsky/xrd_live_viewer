@@ -36,7 +36,7 @@ import numpy as np
 from .processing import snip
 
 FLAG_MIN = 2 ** 31          # Pilatus / lima flag values (gaps, dead pixels) in uint32 frames
-N_QBINS = 1200
+N_QBINS = 2000
 N_CHI = 360
 MIN_RING_PIXELS = 500       # rings with fewer valid pixels are left out of the imprint
 
@@ -582,6 +582,87 @@ def _check(frames, geom, mask, mask_path, n_ref_bands, stats_frames, q_range, t_
         if progress:
             progress(f"frame {i}: azimuthal statistics")
     return res
+
+
+RIPPLE_MAX = 0.25    # narrow imprint features larger than this are taken for sample rings in T
+
+
+def ripple(r: "CheckResult", q_target: Optional[np.ndarray] = None, sigma_q: float = 0.05) -> np.ndarray:
+    """Narrow relative structure of the 1D imprint (imprint ÷ its σ 0.05 Å⁻¹ smoothing − 1), the
+    multiplicative ripple every 1D frame carries; |values| > RIPPLE_MAX set to 0 (sample rings in T)."""
+    from .amorph import gauss_smooth
+    q = r.q
+    imp = r.imprint
+    ok = np.isfinite(imp)
+    rel = np.zeros(q.size)
+    if ok.sum() > 20:
+        dq = float(q[1] - q[0])
+        x = np.interp(np.arange(q.size), np.flatnonzero(ok), imp[ok])
+        sm = gauss_smooth(x, max(1.0, sigma_q / dq))
+        with np.errstate(all="ignore"):
+            rel = np.where(ok, x / sm - 1, 0.0)
+        rel[np.abs(rel) > RIPPLE_MAX] = 0.0
+    rel = np.nan_to_num(rel)
+    if q_target is None:
+        return rel
+    return np.interp(q_target, q, rel, left=0.0, right=0.0)
+
+
+def artefact_flags(r: "CheckResult", imprint_min: float = 0.06, imprint_max: float = RIPPLE_MAX,
+                   cov_step: float = 0.05, ref_step: float = 0.08):
+    """q intervals where the 1D pattern likely carries a detector / mask / integration feature.
+
+    masked gap        rings with no valid pixels, or with < 30 % of the coverage around them
+    coverage step     the share of the ring on the detector jumps (a module gap or the detector edge is
+                      entered or left): the 1D pattern gets a kink or step there
+    attenuation step  the share of the ring in the unshadowed reference rows jumps: intensity steps
+    imprint           the strongest narrow features of the 1D imprint (ring mean of T), imprint_min…
+                      imprint_max: honeycomb walls / flat-field crossing the rings (larger ones are taken
+                      for sample rings in T). Listed only: the imprint's share is counted through
+                      `ripple` (the whole ripple, not intervals)
+    """
+    from .amorph import Artefact, gauss_smooth, intervals
+    q = r.q
+    dq = float(q[1] - q[0])
+    out = []
+    pad = 0.5 * dq
+
+    def add(flag, kind, val, note, min_pts=1):
+        for q0, q1, a, b in intervals(q, flag, min_pts, pad=pad, join=2 * dq):
+            v = np.nanmax(np.abs(val[a:b])) if np.any(np.isfinite(val[a:b])) else 1.0
+            out.append(Artefact(q0, q1, kind, float(v), "2D", note))
+    cov = np.nan_to_num(r.coverage)
+    has = cov > 0
+    if has.any():
+        lo, hi = np.flatnonzero(has)[[0, -1]]
+        inner = np.zeros_like(has)
+        inner[lo:hi + 1] = True
+        loc = gauss_smooth(cov, max(1.0, 0.1 / dq))
+        gap = inner & ((cov == 0) | (cov < 0.3 * loc))
+        add(gap, "masked gap", 1 - cov / np.where(loc > 0, loc, 1), "ring (nearly) without valid pixels")
+        k = 2
+        dc = np.zeros_like(cov)
+        dc[k:-k] = cov[2 * k:] - cov[:-2 * k]
+        add(inner & ~gap & (np.abs(dc) > cov_step), "coverage step", dc,
+            "share of the ring on the detector changes (module gap / detector edge)")
+    rs = np.nan_to_num(r.ref_share)
+    dr = np.zeros_like(rs)
+    dr[2:-2] = rs[4:] - rs[:-4]
+    add(np.abs(dr) > ref_step, "attenuation step", dr, "share of the ring in the unshadowed rows changes")
+    imp = r.imprint
+    ok = np.isfinite(imp)
+    if ok.sum() > 20:
+        x = np.interp(np.arange(q.size), np.flatnonzero(ok), imp[ok])
+        sm = gauss_smooth(x, max(1.0, 0.05 / dq))
+        with np.errstate(all="ignore"):
+            rel = np.where(ok, x / sm - 1, np.nan)
+        a_ = np.abs(np.nan_to_num(rel))
+        n0 = len(out)
+        add(ok & (a_ >= imprint_min) & (a_ <= imprint_max), "imprint", rel,
+            "honeycomb / flat-field structure crossing the ring (ring mean of T)")
+        for a in out[n0:]:
+            a.used = False
+    return sorted(out, key=lambda a: a.q0)
 
 
 def frame_stats(i: int, img: np.ndarray, B: Binner, corr: np.ndarray, T: np.ndarray) -> FrameStats:
