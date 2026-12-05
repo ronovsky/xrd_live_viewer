@@ -4,6 +4,24 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.20.1: scanned motor as a second axis of the heatmap
+
+**Request.** A second y axis next to the heatmap with the motor positions (of the motor that was scanned).
+
+**Decisions.** The master already gives the scanned motor's value at every point
+(`positioners/h1tz`, 61 values, unit attribute "mm"; the aborted scan 4 has its 40). These are kept per
+scan; heatmap row f = scan point `frame_idx[f]`. The axis (pyqtgraph AxisItem subclass) asks for "nice"
+ticks in motor units over the visible rows and maps them back to rows by interpolation, so the labels are
+round motor values, not frame numbers with odd decimals; for a non-monotonic motor it falls back to frame
+ticks labelled with the motor value. Hidden when nothing is known (loose zips). The frame label and heatmap
+hover show the value as well.
+
+**Tests.** samples_test: scan 3 of sample 06 shows "h1tz (mm)", −3.5780 at frame 0 and −3.2780 at
+frame 60, ticks −3.5, −3.4, −3.3 at the matching rows, frame label "h1tz −3.5780"; a scan without a
+master has no motor axis. All other tests OK.
+
+---
+
 ## 2026-12-05 — v0.20.0: samples and sample positions; fits per sample
 
 **Request.** The data should reflect the structure of the experiment: choose the sample(s) to look at;

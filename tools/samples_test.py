@@ -76,6 +76,29 @@ def main():
     check(it3 is not None and it3.text(7) == "P1" and it5.text(7) == "P2" and it2.text(7) == "P3",
           f"Pos. column: scan 3 {it3.text(7) if it3 else ''}, scan 5 {it5.text(7) if it5 else ''}, scan 2 {it2.text(7) if it2 else ''}")
     check(it4 is not None and "ascan h1tz" in it4.text(8) and "user_abort" in it4.text(8), f"Command column: {it4.text(8) if it4 else ''}")
+    # second axis of the heatmap: the scanned motor (h1tz) at each frame
+    w.open_scan(no[3])
+    check(wait(lambda: w.scan is not None and w.scan.key == no[3], 60, app), "scan 3 opened")
+    app.processEvents()
+    ax = w.p3.getAxis("right")
+    lab = ax.labelText
+    check(ax.isVisible() and "h1tz" in lab and "mm" in (lab + ax.labelUnits), f"motor axis shown: {lab!r}")
+    v0, v60 = w.motor_axis.value_at(0), w.motor_axis.value_at(60)
+    check(abs(v0 + 3.578) < 2e-3 and abs(v60 + 3.278) < 2e-3, f"h1tz at frame 0 / 60: {v0:.4f} / {v60:.4f}")
+    lv = w.motor_axis.tickValues(-0.5, 60.5, 500)
+    rows = lv[0][1] if lv else []
+    labs = w.motor_axis.tickStrings(rows, 1, lv[0][0]) if lv else []
+    vals = [float(t) for t in labs]
+    check(len(rows) >= 3 and all(abs(w.motor_axis.value_at(r) - v) < 1e-6 for r, v in zip(rows, vals))
+          and all(abs(v / lv[0][0] - round(v / lv[0][0])) < 1e-6 for v in vals), f"ticks at round h1tz values: {labs}")
+    check("h1tz -3.5" in w.lbl_frame.text(), f"frame label: {w.lbl_frame.text()!r}")
+    if shot:
+        w.grab().save(os.path.splitext(shot)[0] + "_motor.png")
+    other_key = next(k for k in w.sources if not k.startswith(big))
+    w.open_scan(other_key)
+    check(wait(lambda: w.scan is not None and w.scan.key == other_key, 60, app), "scan without master opened")
+    app.processEvents()
+    check(not w.p3.getAxis("right").isVisible(), "no motor axis without motor values")
     # samples list
     names = {w.lst_samples.item(i).data(Qt.UserRole): w.lst_samples.item(i) for i in range(w.lst_samples.count())}
     check(len(names) == 2 and big in names and "2 positions" in names[big].text(), f"samples list: {[i.text() for i in names.values()]}")

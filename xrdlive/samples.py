@@ -144,7 +144,7 @@ def read_master(path: str, motors: Sequence[str] = DEFAULT_MOTORS) -> Dict[int, 
                 continue
             e = f[name]
             info = dict(scan=int(m.group(1)), title="", start="", end_reason="", scanned={}, fixed={},
-                        source="title", npts=None)
+                        source="title", npts=None, axis={}, units={})
             for k, dst in (("title", "title"), ("start_time", "start"), ("end_reason", "end_reason")):
                 try:
                     info[dst] = _decode(e[k][()])
@@ -175,6 +175,12 @@ def read_master(path: str, motors: Sequence[str] = DEFAULT_MOTORS) -> Dict[int, 
                         continue
                     if a.size > 1 or scanned:
                         info["npts"] = max(info["npts"] or 0, int(a.size))
+                        info["axis"][n] = [round(float(x), 7) for x in a]      # value at each scan point
+                        try:
+                            u = pos[n].attrs.get("units", "")
+                            info["units"][n] = u.decode() if isinstance(u, bytes) else str(u)
+                        except Exception:
+                            pass
                         if n in t["motors"]:
                             s0, s1 = t["motors"][n]
                             if t["relative"]:
@@ -187,6 +193,8 @@ def read_master(path: str, motors: Sequence[str] = DEFAULT_MOTORS) -> Dict[int, 
             else:
                 for n, (s0, s1) in t["motors"].items():
                     info["scanned"][n] = (float(s0), float(s1))
+                    if t["intervals"] and not t["relative"] and not t["cmd"].endswith("mesh"):
+                        info["axis"][n] = [float(x) for x in np.linspace(s0, s1, t["intervals"] + 1)]
             out[info["scan"]] = info
     return out
 

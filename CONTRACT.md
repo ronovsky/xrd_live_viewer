@@ -311,6 +311,13 @@ scans (ties: first scan), positions with < 3 scans are *rare* (alignment, aborte
 label names the scanned motor and range and only the fixed motors that differ between positions. Example
 (06_electrolyzer_Pt_and_Ir_120kV): P1 26 scans (1, 3, 6, 8, …, 16, 17, …), P2 24 (5, 7, …), and three
 single scans (2 at the other side, 4 aborted, 54 a wide alignment scan).
+*Motor axis:* when the scan's master gives the scanned motor, the heatmap has a second y axis on the
+right with that motor's position ("h1tz (mm)", unit from the master), ticks at round motor values placed
+at the rows where the motor had them (the value at each scan point from `positioners`, interpolated
+between rows; frame = point `#idx`; a motor that does not move monotonically gets ticks at round frame
+numbers labelled with its value). Without motor values per point (title only: an absolute scan gives
+`linspace(start, stop, intervals + 1)`) or for scans without a master the axis is hidden. The frame label
+and the heatmap hover text add the motor value ("h1tz −3.5780").
 
 **B12 — Persistence.** Folder, options, enabled phases, q range and window layout are
 stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).

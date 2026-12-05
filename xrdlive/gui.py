@@ -20,6 +20,7 @@ from . import processing as proc
 from . import samples as smp
 from . import scanio
 from .compare import ComparePanel, scan_no
+from .motoraxis import MotorAxis
 from .refine_panel import RefinePanel
 from .fitwin import FitWindow
 from .widgets import (SORT_ROLE, Section, SectionStack, SortTreeItem, adjustable_columns, fit_columns,
@@ -359,6 +360,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.p3 = self.hw.getPlotItem()
         self.p3.setLabel("bottom", "q", units="Å⁻¹")
         self.p3.setLabel("left", "frame")
+        # second y axis: the scanned motor's position at each frame (from the Bliss master, B19)
+        self.motor_axis = MotorAxis("right")
+        self.p3.setAxisItems({"right": self.motor_axis})
+        self.p3.showAxis("right", False)
+        self._motor_shown = None
         self.vb3 = self.p3.getViewBox()
         self.vb3.invertY(True)
         self.p3.setXLink(self.p1)
@@ -956,7 +962,35 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.statusBar().showMessage(f"{s}: {e}", 8000)
         self._fill_samples()
         self._apply_structure()
+        self._update_motor_axis()
         self._notify_samples()
+
+    def _update_motor_axis(self):
+        """Right axis of the heatmap: the scanned motor at each frame of the open scan (hidden if unknown)."""
+        sc = self.scan
+        info = self.scan_info(sc.key) if sc is not None else {}
+        axes = info.get("axis") or {}
+        motor = next((m for m in (info.get("scanned") or {}) if m in axes), next(iter(axes), None))
+        vals = None
+        if motor is not None:
+            pts = axes[motor]
+            vals = [pts[int(i)] if 0 <= int(i) < len(pts) else np.nan for i in sc.frame_idx]
+        self.motor_axis.set_values(vals)
+        on = self.motor_axis.has_values()
+        if on:
+            unit = (info.get("units") or {}).get(motor, "")
+            self.motor_axis.setLabel(f"{motor} ({unit})" if unit else motor)
+        self.p3.showAxis("right", on)
+        changed = self._motor_shown != (motor if on else None)
+        self._motor_shown = motor if on else None
+        if changed and sc is not None and sc.n_frames:
+            self._show_frame()
+
+    def _motor_text(self, f) -> str:
+        if not self._motor_shown or not self.motor_axis.has_values():
+            return ""
+        v = self.motor_axis.value_at(f)
+        return f"  {self._motor_shown} {v:.4f}" if np.isfinite(v) else ""
 
     def _fill_samples(self):
         """One checkable row per sample (newest first): scans, positions; tooltip lists the positions."""
@@ -1088,6 +1122,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not same:
             self.frame = min(self.frame, nf - 1)
             self.vb3.setYRange(-0.5, nf - 0.5, padding=0)
+        self._update_motor_axis()
         pend = self._pending_frame
         if pend is not None and pend[0] == scan.key:
             self._pending_frame = None
@@ -1395,7 +1430,7 @@ class MainWindow(QtWidgets.QMainWindow):
         tot = np.nansum(s.I[f])
         lo, hi = self.avg_range()
         avg = f"  avg {lo}–{hi}" if hi > lo else ""
-        self.lbl_frame.setText(f"frame {f:4d}/{s.n_frames - 1}  #{s.frame_idx[f]:04d}{avg}")
+        self.lbl_frame.setText(f"frame {f:4d}/{s.n_frames - 1}  #{s.frame_idx[f]:04d}{avg}{self._motor_text(f)}")
         self.avg_band.setVisible(hi > lo)
         self.trace_line.setValue(f)
         if hi > lo:
@@ -1659,7 +1694,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if 0 <= f < self.scan.n_frames:
             qv = pt.x()
             i = int(np.clip(np.searchsorted(self.scan.q, qv), 0, len(self.scan.q) - 1))
-            self.status_cursor.setText(f"frame {f}   q = {qv:.4f} Å⁻¹   value = {self.P[f][i]:.4g}   (click to select frame)")
+            self.status_cursor.setText(f"frame {f}{self._motor_text(f)}   q = {qv:.4f} Å⁻¹   value = {self.P[f][i]:.4g}   "
+                                       "(click to select frame)")
 
     def _click_heat(self, ev):
         if self.scan is None or ev.button() != Qt.LeftButton:
