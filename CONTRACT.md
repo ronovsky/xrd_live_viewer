@@ -388,8 +388,8 @@ and errors; ⚠ background at a range end below 70 % of the local data floor (5t
 verdict is the worst level.
 
 **R6 — Guard rails for unattended fits.** Cells are bounded to ±2 % of the starting values
-(`phases.json`) and size to ≥ 2 nm. A phase ending on a bound is reported **UNRELIABLE** with the
-reason. Validated: CeO₂ fitted with its own calibration, started 0.2 % off, returns
+(`phases.json`, or the value set by hand, R18), size to ≥ 2 nm and microstrain to ≤ 2 %. A phase ending on
+a bound (these or a bound set by hand) is reported **UNRELIABLE** with the reason. Validated: CeO₂ fitted with its own calibration, started 0.2 % off, returns
 a = 5.41166 ± 0.00014 Å (certified 5.41165), reliable.
 
 **R7 — Phases** come from `phases.json` (`space_group` + `asym`, the asymmetric unit). Sticks-only
@@ -512,6 +512,25 @@ file of a frame is read in a worker thread; the last 48 are kept in memory. A fa
 error; a frame without curves says to fit the scan again with the same settings. *main viewer follows*
 shows the same scan and frame in the main window. While the browser is open, a click in the Trends
 window (point, row, heatmap cell) shows that frame in it too. The list updates as fits come in.
+
+**R18 — Limits set by hand** (*Limits…* under the fit options; `options["limits"]`, remembered as
+`ref_limits`). A table with a row per ticked phase and parameter: a, c (not for cubic phases), size
+(nm), microstrain (%), scale and B of all atoms (Rietveld), and one for the zero shift (°2θ). Columns: fit /
+fix (shown; chosen in the phase table and the fit options), **Value**, **Min**, **Max**, the default, and the
+last frame fit's value. A fitted parameter starts at Value and stays within Min–Max; a fixed one is held at
+Value (size / strain fixed without a value: no broadening; a fixed size or strain with a value is reported
+with "(fixed)"). Empty cells keep the defaults (R6; cubic a sets a = b = c, hexagonal / tetragonal a sets
+a = b). *Values from the last fit* copies the last frame fit into Value (selected rows or all);
+*Set Min / Max around Value* puts bounds of ± x % around it; *Clear*. The button shows how many limits
+are set. A fitted parameter ending on a bound set by hand is flagged "… at your lower / upper bound …"
+(zero shift: a warning check). Limits are part of the setup (R15): changing them starts a new series.
+*Hold weak phases at the scan's strongest frame below x %* (scan fits, part of the setup): after the
+frames of a scan job are fitted, the engine reads the scan's saved records; per phase the reference is
+its strongest frame (largest integrated intensity) if the phase is seen there (≥ 3σ); every frame of the
+job where the phase's intensity is below x % of the reference's, or the phase is not seen, is fitted
+again with that phase's cell, size and strain (and B in Rietveld) fixed at the reference's values and
+its amount free. The record replaces the first one and says `held: {phase: reference frame}`; trends
+and heatmaps show no cell / size / strain for a held phase in that frame (its amount is kept).
 
 Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-started sequential fits
 (rietx `refine_sequential`) as an alternative to cold per-frame fits; trend panel next to the heatmap.

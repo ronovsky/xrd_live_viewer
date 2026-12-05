@@ -316,6 +316,54 @@ def test_scan_numbers_sort_numerically():
     assert sorted(keys, key=lambda k: int(scan_no(k))) == keys[::-1]
 
 
+def test_fit_limits_ranges_and_bounds():
+    from xrdlive import refine
+    pt = {"name": "Pt", "cell": [3.9231]}
+    ti = {"name": "Ti", "cell": [2.9505, 2.9505, 4.6826, 90, 90, 120]}
+    opts = {"limits": {"Pt": {"a": {"value": 3.93, "min": "", "max": "3.95"}, "size": {"min": 10, "max": None}},
+                       "Ti": {"c": {"value": "4.70"}, "junk": {"value": 1}}, "Ir": {"a": {}},
+                       refine.INSTRUMENT: {"zero": {"min": -0.01, "max": 0.01}}}}
+    assert refine.phase_limits(opts, "Pt") == {"a": {"value": 3.93, "max": 3.95}, "size": {"min": 10.0}}
+    assert refine.phase_limits(opts, "Ti") == {"c": {"value": 4.70}}
+    assert set(refine.clean_limits(opts, ["Pt", "Ir"])) == {"Pt", refine.INSTRUMENT}
+    r = refine.limit_ranges(pt, refine.phase_limits(opts, "Pt"), 0.02, 2.0)
+    assert "c" not in r and abs(r["a"][0] - 3.93 * 0.98) < 1e-12 and r["a"][1] == 3.95 and r["a"][3] and not r["a"][2]
+    assert r["size"] == (10.0, None, True, False) and r["strain"][1] == 2.0
+    rt = refine.limit_ranges(ti, refine.phase_limits(opts, "Ti"), 0.02, 2.0)
+    assert abs(rt["c"][1] - 4.70 * 1.02) < 1e-12 and abs(rt["a"][0] - 2.9505 * 0.98) < 1e-12
+    assert refine._cell_kind(pt) == "cubic" and refine._cell_kind(ti) == "uniaxial"
+    assert refine.at_bound(3.95, 3.85, 3.95) == "upper" and refine.at_bound(3.86, 3.85, 3.95) is None
+    assert refine.at_bound(10.1, 10.0, None) == "lower" and refine.at_bound(30.0, 10.0, None) is None
+    assert refine.at_bound(None, 0, 1) is None
+    # limits are part of the setup (a new series when they change); hold_weak too
+    s1 = refine.setup_of(["Pt"], opts, (2, 9), 0, None)
+    s2 = refine.setup_of(["Pt"], {}, (2, 9), 0, None)
+    s3 = refine.setup_of(["Pt"], opts, (2, 9), 0, None, hold_weak=0.25)
+    assert s1["options"]["limits"]["Pt"]["a"]["value"] == 3.93 and "limits" not in s2["options"]
+    assert len({refine.setup_id(s) for s in (s1, s2, s3)}) == 3 and s3["hold_weak"] == 0.25
+    assert "limits" in refine.setup_label(s1) and "held below 25 %" in refine.setup_label(s3)
+
+
+def test_weak_phase_plan():
+    from xrdlive import refine
+    def rec(fr, area, sup, a=3.92, size=20.0, held=None):
+        return dict(ok=True, frame=fr, held=held or {}, phases={"Ti": dict(area=area, support=sup, a=[a, 1e-4],
+                                                                              c=[4.68, 1e-4], size_nm=size)})
+    recs = {0: rec(0, 100.0, 40.0, a=2.951), 1: rec(1, 60.0, 30.0), 2: rec(2, 10.0, 8.0), 3: rec(3, 50.0, 2.0),
+            4: rec(4, 5.0, 4.0, held={"Ti": 0}), 5: dict(ok=False, frame=5)}
+    plan = refine.weak_plan(recs, 0.25)
+    assert sorted(plan) == [2, 3]                    # 10 % of the max, and not seen (2σ); 4 already held
+    assert plan[2]["Ti"]["frame"] == 0 and plan[2]["Ti"]["a"] == 2.951 and plan[2]["Ti"]["size"] == 20.0
+    setup = refine.setup_of(["Ti"], {"method": "lebail"}, (2, 9), 0, None, hold_weak=0.25)
+    hs = refine.held_setup(setup, plan[2])
+    o = hs["options"]
+    assert o["phase_opts"]["Ti"] == {"cell": "fix", "size": "fix", "strain": "fix"}
+    assert o["limits"]["Ti"]["a"] == {"value": 2.951} and o["limits"]["Ti"]["size"] == {"value": 20.0}
+    assert "limits" not in setup["options"]          # the original setup is not changed
+    # nothing planned when the phase is not seen even at its strongest frame
+    assert refine.weak_plan({0: rec(0, 100.0, 2.0), 1: rec(1, 1.0, 1.0)}, 0.25) == {}
+
+
 if __name__ == "__main__":
     n = 0
     for k, f in list(globals().items()):

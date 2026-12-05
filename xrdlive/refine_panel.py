@@ -21,6 +21,7 @@ from PySide6.QtCore import Qt
 from . import interlog, refine, scanio
 from .compare import parse_frames, scan_filter
 from .fitview import FitView
+from .limitsdlg import LimitsDialog
 from .scanfitview import ScanFitView
 from .trendwin import ScanFitter, TrendWindow
 from .widgets import Section, SectionStack
@@ -82,6 +83,8 @@ class RefinePanel(QtWidgets.QWidget):
         self.fit = None          # last Le Bail result (dict) + "key", "frame"
         self._timeout: Optional[QtCore.QTimer] = None
         self._shown_key = None
+        self.limits: dict = {}     # {phase or INSTRUMENT: {key: {value/min/max}}}, see limitsdlg
+        self._cells: dict = {}     # phase -> cell from phases.json
         self._build()
         self._restore()
 
@@ -181,6 +184,14 @@ class RefinePanel(QtWidgets.QWidget):
         ol.addWidget(self.cmb_bg, r, 1)
         ol.addWidget(self.spin_bg, r, 2)
         ol.addWidget(self.chk_seed, r, 3)
+        self.btn_limits = QtWidgets.QPushButton("Limits…")
+        self.btn_limits.setToolTip("Bounds and fixed values set by hand: per phase a, c, size, strain, scale, B; "
+                                   "the zero shift. E.g. keep a weak phase's cell and size near known values.")
+        n_opt = len(OPTION_ROWS)
+        if n_opt % 2:      # the free cell next to the last option (zero shift)
+            ol.addWidget(self.btn_limits, n_opt // 2, 2, 1, 2)
+        else:
+            ol.addWidget(self.btn_limits, r + 1, 0, 1, 4)
         self.cmb_bg.currentIndexChanged.connect(lambda *_: self._bg_enable())
         self.btn_view_fit = QtWidgets.QPushButton("Fit view…")
         self.btn_view_fit.setToolTip("Open the fit window: observed, calculated, background and each phase "
@@ -238,6 +249,13 @@ class RefinePanel(QtWidgets.QWidget):
         self.chk_sauto.setToolTip("Each new scan is fitted with the setup above; a scan still being measured is "
                                   f"refitted as frames arrive (every {5} frames, or when it stops growing)")
         self.btn_sstop = QtWidgets.QPushButton("Stop")
+        self.chk_hold = QtWidgets.QCheckBox("hold weak phases below")
+        self.chk_hold.setToolTip("Second pass after the frames of a scan are fitted: in frames where a phase's "
+                                 "integrated intensity is below this share of its strongest frame (or the phase is "
+                                 "not seen, < 3σ), the frame is refitted with that phase's cell, size and strain "
+                                 "held at the strongest frame's values; its amount stays free. Trends then show no "
+                                 "cell / size / strain for it in those frames.")
+        self.spin_hold = QtWidgets.QSpinBox(minimum=1, maximum=95, value=25, suffix=" %")
         self.btn_trends = QtWidgets.QPushButton("Trends…")
         self.btn_trends.setStyleSheet("font-weight:600")
         self.btn_trends.setToolTip("Refined parameters (amount, a, c, size, strain, Rwp) against the scan number")
@@ -253,17 +271,19 @@ class RefinePanel(QtWidgets.QWidget):
         b2.clicked.connect(self._browse_results)
         self.lbl_scan = QtWidgets.QLabel("")
         self.lbl_scan.setWordWrap(True)
-        gl.addWidget(self.ed_sframes, 0, 0, 1, 4)
-        gl.addWidget(self.spin_sm, 1, 0)
-        gl.addWidget(self.spin_sp, 1, 1)
-        gl.addWidget(self.spin_workers, 1, 2, 1, 2)
-        gl.addWidget(self.btn_fit_scan, 2, 0, 1, 2)
-        gl.addWidget(self.btn_trends, 2, 2)
-        gl.addWidget(self.btn_scanview, 2, 3)
-        gl.addWidget(self.ed_sscans, 3, 0, 1, 2)
-        gl.addWidget(self.btn_fit_scans, 3, 2, 1, 2)
-        gl.addWidget(self.chk_sauto, 4, 0, 1, 3)
-        gl.addWidget(self.btn_sstop, 4, 3)
+        gl.addWidget(self.ed_sframes, 0, 0, 1, 2)
+        gl.addWidget(self.spin_sm, 0, 2)
+        gl.addWidget(self.spin_sp, 0, 3)
+        gl.addWidget(self.btn_fit_scan, 1, 0, 1, 2)
+        gl.addWidget(self.btn_trends, 1, 2)
+        gl.addWidget(self.btn_scanview, 1, 3)
+        gl.addWidget(self.ed_sscans, 2, 0, 1, 2)
+        gl.addWidget(self.btn_fit_scans, 2, 2, 1, 2)
+        gl.addWidget(self.chk_sauto, 3, 0, 1, 3)
+        gl.addWidget(self.btn_sstop, 3, 3)
+        gl.addWidget(self.chk_hold, 4, 0, 1, 2)
+        gl.addWidget(self.spin_hold, 4, 2)
+        gl.addWidget(self.spin_workers, 4, 3)
         gl.addWidget(QtWidgets.QLabel("Results"), 5, 0)
         gl.addWidget(self.ed_res, 5, 1, 1, 2)
         gl.addWidget(b2, 5, 3)
@@ -287,6 +307,8 @@ class RefinePanel(QtWidgets.QWidget):
         self.btn_fit.clicked.connect(self.fit_frame)
         self.chk_overlay.toggled.connect(lambda *_: self.show_overlay())
         self.fitview = FitView(self.win)
+        self.limits_dlg = LimitsDialog(self)
+        self.btn_limits.clicked.connect(self.open_limits)
         self.btn_view_fit.clicked.connect(self.open_fit_view)
         self.fitter = ScanFitter(self)
         self.trends = TrendWindow(self, self.fitter)
@@ -344,6 +366,13 @@ class RefinePanel(QtWidgets.QWidget):
             self._phase_opts = json.loads(s.value("ref_phase_opts", "{}", str))
         except Exception:
             self._phase_opts = {}
+        try:
+            self.limits = json.loads(s.value("ref_limits", "{}", str)) or {}
+        except Exception:
+            self.limits = {}
+        self.limits_changed()
+        self.chk_hold.setChecked(s.value("ref_hold_weak", False, bool))
+        self.spin_hold.setValue(int(s.value("ref_hold_pct", 25)))
         self.ed_sframes.setText(s.value("ref_scan_frames", "", str))
         self.spin_sm.setValue(int(s.value("ref_scan_m", 0)))
         self.spin_sp.setValue(int(s.value("ref_scan_p", 0)))
@@ -371,6 +400,9 @@ class RefinePanel(QtWidgets.QWidget):
         self.fitview.save_settings()
         s.setValue("ref_overlay", self.chk_overlay.isChecked())
         s.setValue("ref_phase_opts", json.dumps(self.phase_opts(all_phases=True)))
+        s.setValue("ref_limits", json.dumps(self.limits))
+        s.setValue("ref_hold_weak", self.chk_hold.isChecked())
+        s.setValue("ref_hold_pct", self.spin_hold.value())
         s.setValue("ref_scan_frames", self.ed_sframes.text())
         s.setValue("ref_scan_m", self.spin_sm.value())
         s.setValue("ref_scan_p", self.spin_sp.value())
@@ -398,6 +430,9 @@ class RefinePanel(QtWidgets.QWidget):
         o["bg_terms"] = self.spin_bg.value()
         o["phase_opts"] = self.phase_opts()
         o["seed_bg"] = self.chk_seed.isChecked()
+        lim = refine.clean_limits({"limits": self.limits}, self.fit_phases())
+        if lim:
+            o["limits"] = lim
         return o
 
     def set_options(self, opts: dict):
@@ -411,6 +446,32 @@ class RefinePanel(QtWidgets.QWidget):
         self.spin_bg.setValue(int(o.get("bg_terms", 8)))
         self.chk_seed.setChecked(bool(o.get("seed_bg", True)))
         self._bg_enable()
+        if "limits" in (opts or {}):
+            self.limits = json.loads(json.dumps(opts["limits"] or {}))
+            self.limits_changed()
+
+    # ------------------------------------------------------------------ limits
+    def open_limits(self):
+        self.limits_dlg.show()
+        self.limits_dlg.raise_()
+        self.limits_dlg.activateWindow()
+
+    def limits_changed(self):
+        n = sum(len(v) for k, v in refine.clean_limits({"limits": self.limits}, self.fit_phases()).items())
+        if hasattr(self, "btn_limits"):
+            self.btn_limits.setText(f"Limits… ({n} set)" if n else "Limits…")
+            self.btn_limits.setStyleSheet("font-weight:600; color:#b36b00" if n else "")
+
+    def _ticks_changed(self):
+        self.limits_changed()
+        if self.limits_dlg.isVisible():
+            self.limits_dlg.refresh()
+
+    def cell_of(self, name: str) -> list:
+        return list(self._cells.get(name) or [])
+
+    def cell_kind(self, name: str) -> str:
+        return refine._cell_kind({"cell": self.cell_of(name) or [1.0]})
 
     def _method_enable(self):
         riet = self.opt["method"].currentText() == "Rietveld"
@@ -439,7 +500,10 @@ class RefinePanel(QtWidgets.QWidget):
         if self.phase_combos:
             self._phase_opts.update(self.phase_opts(all_phases=True))
         try:
-            ok = set(refine.refinable_phases(self.win.phases_path))
+            with open(self.win.phases_path, encoding="utf-8") as f:
+                db = json.load(f)["phases"]
+            ok = {p["name"] for p in db if "space_group" in p and "asym" in p}
+            self._cells = {p["name"]: p.get("cell") for p in db}
         except Exception:
             ok = set()
         t = self.phase_table
@@ -453,6 +517,7 @@ class RefinePanel(QtWidgets.QWidget):
             cb.setStyleSheet(f"QCheckBox {{ color: {p.color}; font-weight: 600; margin-left: 3px; }}")
             t.setCellWidget(i, 0, cb)
             self.fit_checks[p.name] = cb
+            cb.toggled.connect(lambda *_: self._ticks_changed())
             combos = {}
             own = self._phase_opts.get(p.name) or {}
             for j, (k, lab, choices) in enumerate(PHASE_COLS):
@@ -731,7 +796,8 @@ class RefinePanel(QtWidgets.QWidget):
         ppath = self.active.path if (manual and self.active) else None
         opts = self.options()
         q_range = (self.spin_q0.value(), self.spin_q1.value())
-        setup = refine.setup_of(names, opts, q_range, self.spin_med.value(), ppath)
+        setup = refine.setup_of(names, opts, q_range, self.spin_med.value(), ppath,
+                                hold_weak=self.spin_hold.value() / 100.0 if self.chk_hold.isChecked() else 0.0)
         sid = refine.setup_id(setup)
         self.fitter.register_setup(sid, setup)
         return dict(kind="scan", source=refine.source_to_dict(src), frames=frames, minus=self.spin_sm.value(),
@@ -916,8 +982,10 @@ class RefinePanel(QtWidgets.QWidget):
                     return ""
                 return f"{v[0]:.5f}±{(v[1] or 0):.5f}"
             c = cell(d.get("c")) if d.get("c") and d.get("a") and abs(d["c"][0] - d["a"][0]) > 1e-9 else ""
-            size = f"{d['size_nm']:.1f} nm" if d.get("size_nm") else "—"
-            strain = f"{d['strain_pct']:.3f} %" if d.get("strain_pct") is not None else "—"
+            fx = d.get("fixed") or {}
+            size = (f"{d['size_nm']:.1f} nm" + (" (fixed)" if "size" in fx else "")) if d.get("size_nm") else "—"
+            strain = ((f"{d['strain_pct']:.3f} %" + (" (fixed)" if "strain" in fx else ""))
+                      if d.get("strain_pct") is not None else "—")
             wf = d.get("wf")
             wft = (f"{100 * wf[0]:.1f}" + (f"±{100 * wf[1]:.1f}" if wf[1] else "")) if wf else "—"
             col = "#c00" if not d.get("reliable", True) else "#000"

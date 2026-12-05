@@ -16,6 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PySide6 import QtCore, QtWidgets  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
 
 from xrdlive import refine, scanio  # noqa: E402
 from xrdlive.gui import MainWindow  # noqa: E402
@@ -145,6 +146,43 @@ def main():
     check(all(d.get("texture") for d in f_.get("phases", {}).values()), "texture refined per phase")
     check("wt %" in rp.txt_fit.toPlainText() and "Rietveld" in rp.fitview.txt.toPlainText()
           and "Rietveld" in fv.windowTitle(), "Rietveld shown in the result and the Fit view")
+    # limits set by hand: Pt's cell fixed at a typed value, Ir's size fitted within 30–40 nm
+    from xrdlive.limitsdlg import C_VALUE, C_MIN, C_MAX
+    rp.set_options(dict(method="lebail", size="fix", strain="fix", bg="n", bg_terms=6))
+    rp.phase_combos["Pt"]["cell"].setCurrentText("fix")
+    rp.phase_combos["Ir"]["size"].setCurrentText("fit")
+    dlg = rp.limits_dlg
+    rp.btn_limits.click()
+    app.processEvents()
+    rows = {dlg.table.item(r, 0).data(Qt.UserRole): r for r in range(dlg.table.rowCount())}
+    check(dlg.isVisible() and {("Pt", "a"), ("Ir", "size"), (refine.INSTRUMENT, "zero")} <= set(rows)
+          and ("Pt", "c") not in rows, f"limits table: {len(rows)} rows (no c for cubic phases)")
+    last_a = (rp.fit or {}).get("phases", {}).get("Pt", {}).get("a", [None])[0]
+    dlg.table.selectRow(rows[("Pt", "a")])
+    dlg.take_last_fit()
+    check(last_a is not None and abs(rp.limits["Pt"]["a"]["value"] - last_a) < 1e-9, "value taken from the last fit")
+    rows = {dlg.table.item(r, 0).data(Qt.UserRole): r for r in range(dlg.table.rowCount())}
+    dlg.table.item(rows[("Pt", "a")], C_VALUE).setText("3.9300")
+    dlg.table.item(rows[("Ir", "size")], C_MIN).setText("30")
+    dlg.table.item(rows[("Ir", "size")], C_MAX).setText("40")
+    check(rp.limits["Pt"]["a"] == {"value": 3.93} and rp.limits["Ir"]["size"] == {"min": 30.0, "max": 40.0}
+          and "2 set" in rp.btn_limits.text(), f"limits typed in: {rp.limits} ({rp.btn_limits.text()})")
+    rp.fit = None
+    rp.fit_frame()
+    check(wait(lambda: rp.proc is None, 240, app) and rp.fit is not None, f"fit with limits finished: {rp.lbl_job.text()[:200]}")
+    f_ = rp.fit or {}
+    pa = f_.get("phases", {}).get("Pt", {}).get("a") or [None]
+    isz = f_.get("phases", {}).get("Ir", {}).get("size_nm")
+    check(pa[0] is not None and abs(pa[0] - 3.93) < 1e-9, f"Pt a held at the typed value: {pa}")
+    check(isz is not None and 30 - 1e-6 <= isz <= 40 + 1e-6, f"Ir size within 30–40 nm: {isz}")
+    fl = f_.get("phases", {}).get("Ir", {}).get("flags") or []
+    print("      Ir flags:", fl)
+    check((isz is None or 30.3 < isz < 39.7) or any("your" in x for x in fl), "a value on your bound is flagged")
+    dlg.clear(selected=False)
+    dlg.close()
+    rp.phase_combos["Pt"]["cell"].setCurrentText("=")
+    rp.phase_combos["Ir"]["size"].setCurrentText("=")
+    check(not rp.limits and "set" not in rp.btn_limits.text(), "limits cleared")
     rp.set_options(dict(size="fix", strain="fix", bg="n", bg_terms=6))
     rp.save_settings()
     check(json.loads(settings.value("ref_options"))["bg_terms"] == 6, "options remembered")

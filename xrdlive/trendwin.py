@@ -207,6 +207,7 @@ class ScanFitter(QtCore.QObject):
             key = job["source"]["key"]
             if res and res.get("ok"):
                 msg = (f"{key}: {res['fitted']} frames fitted" + (f", {res['failed']} failed" if res["failed"] else "")
+                       + (f", {res['held']} refitted with weak phases held" if res.get("held") else "")
                        + f" in {res['seconds']:.0f} s")
             else:
                 msg = f"{key}: scan fit failed" + (f": {res.get('error')}" if res else " (stopped)")
@@ -581,6 +582,8 @@ class TrendWindow(QtWidgets.QWidget):
         if key == "rwp":
             return _v(rec.get("rwp"))
         d = (rec.get("phases") or {}).get(phase) or {}
+        if key in ("a", "c", "size_nm", "strain_pct") and (rec.get("held") or {}).get(phase) is not None:
+            return np.nan, np.nan    # held at the strongest frame's values: not measured in this frame
         if key in ("size_nm", "strain_pct"):
             v, _ = _v(d.get(key))
             _, e = _v(d.get(key.split("_")[0] + "_esd"))

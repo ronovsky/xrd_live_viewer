@@ -508,6 +508,142 @@ def _refined_terms(phases, opts, size_on, strain_on) -> Dict[str, dict]:
     return out
 
 
+#: limits set by hand (options["limits"]): {phase: {key: {"value", "min", "max"}}, INSTRUMENT: {"zero": …}}
+#: in the units shown to the user. value = start value of a fitted parameter, or the value a fixed one is
+#: held at (fit / fix is the phase option); min / max = bounds of a fitted one. Empty = default:
+#: cell ±cell_tol around the start value, size ≥ min_size_nm, strain ≤ STRAIN_MAX, the rest free.
+LIMIT_KEYS = ("a", "c", "size", "strain", "scale", "biso")
+LIMIT_UNITS = {"a": "Å", "c": "Å", "size": "nm", "strain": "%", "scale": "", "biso": "Å²", "zero": "°2θ"}
+INSTRUMENT = "_instrument"
+
+
+def phase_limits(opts: Optional[dict], name: str) -> Dict[str, dict]:
+    """Limits of one phase (or INSTRUMENT) as {key: {value/min/max: float}}; empty entries dropped."""
+    raw = ((opts or {}).get("limits") or {}).get(name) or {}
+    out = {}
+    for k, d in raw.items():
+        if k not in LIMIT_KEYS + ("zero",) or not isinstance(d, dict):
+            continue
+        dd = {}
+        for kk in ("value", "min", "max"):
+            try:
+                v = float(d.get(kk))
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(v):
+                dd[kk] = v
+        if dd:
+            out[k] = dd
+    return out
+
+
+def clean_limits(opts: Optional[dict], names: Sequence[str]) -> dict:
+    """options["limits"] reduced to the given phases (and the instrument), empty entries dropped."""
+    out = {n: phase_limits(opts, n) for n in list(names) + [INSTRUMENT]}
+    return {n: v for n, v in out.items() if v}
+
+
+def _cell_kind(e: dict) -> str:
+    c = list(e.get("cell") or [])
+    if len(c) == 1 or (len(c) == 6 and abs(c[0] - c[1]) < 1e-9 and abs(c[0] - c[2]) < 1e-9):
+        return "cubic"
+    if len(c) == 6 and abs(c[0] - c[1]) < 1e-9:
+        return "uniaxial"      # tetragonal / hexagonal: a = b, c free
+    return "other"
+
+
+def limit_ranges(e: dict, lim: Dict[str, dict], cell_tol: float, min_size_nm: float) -> Dict[str, tuple]:
+    """Effective bounds in user units per key: (lo, hi, lo_by_user, hi_by_user); None = open."""
+    out = {}
+    cell = list(e.get("cell") or [1.0])
+    for k, start in (("a", cell[0]), ("c", cell[2] if len(cell) == 6 else None)):
+        if start is None or (k == "c" and _cell_kind(e) == "cubic"):
+            continue
+        d = lim.get(k, {})
+        v = d.get("value", start)
+        out[k] = (d.get("min", v * (1 - cell_tol)), d.get("max", v * (1 + cell_tol)), "min" in d, "max" in d)
+    d = lim.get("size", {})
+    out["size"] = (d.get("min", min_size_nm), d.get("max"), "min" in d, "max" in d)
+    d = lim.get("strain", {})
+    out["strain"] = (d.get("min"), d.get("max", 100 * STRAIN_MAX), "min" in d, "max" in d)
+    for k in ("scale", "biso"):
+        d = lim.get(k, {})
+        out[k] = (d.get("min"), d.get("max"), "min" in d, "max" in d)
+    return out
+
+
+def at_bound(v, lo, hi) -> Optional[str]:
+    """'lower' / 'upper' when v sits on a bound (1 % of the range, or 2 % of a one-sided bound)."""
+    if v is None or not np.isfinite(v):
+        return None
+    span = (hi - lo) if (lo is not None and hi is not None) else None
+    for side, b in (("lower", lo), ("upper", hi)):
+        if b is None:
+            continue
+        tol = 0.01 * span if span else 0.02 * max(abs(b), 1e-12)
+        if (side == "lower" and v <= b + tol) or (side == "upper" and v >= b - tol):
+            return side
+    return None
+
+
+def _lor_from_size(d_nm: float, wl: float) -> float:
+    return float(np.degrees(0.9 * wl / (d_nm * 10.0)))
+
+
+def _lor_from_strain(pct: float) -> float:
+    return float(pct) / 100.0 * 360.0 / np.pi
+
+
+def _set_par(par, value=None, lo=None, hi=None):
+    """Set bounds and value (clipped into the bounds); rietx validates each assignment, so the bounds
+    are opened first."""
+    lo = float(par.min) if lo is None else float(lo)
+    hi = float(par.max) if hi is None else float(hi)
+    v = float(par.value) if value is None else float(value)
+    v = min(max(v, lo), hi)
+    par.min, par.max = -np.inf, np.inf
+    par.value = v
+    par.min, par.max = lo, hi
+
+
+def _apply_limits(ph, e, lim, po, tm, wl, cell_tol, lor_max):
+    """Put the hand-set limits of one phase on its rietx parameters (after the default guard rails)."""
+    kind = _cell_kind(e)
+    comps = {"a": ("a", "b", "c") if kind == "cubic" else (("a", "b") if kind == "uniaxial" else ("a",)),
+             "c": () if kind == "cubic" else ("c",)}
+    for key, cs in comps.items():
+        d = lim.get(key)
+        if not d:
+            continue
+        for comp in cs:
+            par = getattr(ph.cell, comp)
+            v = d.get("value", par.value)
+            _set_par(par, v, d.get("min", v * (1 - cell_tol)), d.get("max", v * (1 + cell_tol)))
+    d = lim.get("size")
+    if d:
+        lo = _lor_from_size(d["max"], wl) if d.get("max") else 0.0
+        hi = _lor_from_size(d["min"], wl) if d.get("min") else lor_max
+        if tm["size"]:
+            _set_par(ph.lor_size, _lor_from_size(d["value"], wl) if d.get("value") else lo, lo, hi)
+        elif po["size"] == "fix" and d.get("value"):
+            _set_par(ph.lor_size, _lor_from_size(d["value"], wl), 0.0, np.inf)   # held: that size's broadening
+    d = lim.get("strain")
+    if d:
+        lo = _lor_from_strain(d["min"]) if d.get("min") else 0.0
+        hi = _lor_from_strain(d["max"]) if d.get("max") is not None else STRAIN_MAX * 360.0 / np.pi
+        if tm["strain"]:
+            _set_par(ph.lor_strain, _lor_from_strain(d["value"]) if d.get("value") is not None else lo, lo, hi)
+        elif po["strain"] == "fix" and d.get("value"):
+            _set_par(ph.lor_strain, _lor_from_strain(d["value"]), 0.0, np.inf)
+    d = lim.get("scale")
+    if d:
+        _set_par(ph.scale, d.get("value"), d.get("min"), d.get("max"))
+    d = lim.get("biso")
+    if d:
+        for at in ph.atoms:
+            _set_par(at.biso, d.get("value"), d.get("min"), d.get("max"))
+
+
 def _fit_once(phases, profile, wl, data, bg, opts, size_on, strain_on, cell_tol, lor_max):
     rietveld = opts.get("method") == "rietveld"
     st = make_structure(phases)
@@ -529,8 +665,13 @@ def _fit_once(phases, profile, wl, data, bg, opts, size_on, strain_on, cell_tol,
         ph.lor_size.min = 0.0
         ph.lor_strain.min = 0.0
         ph.lor_strain.max = STRAIN_MAX * 360.0 / np.pi  # rietx: FWHM = X·tanθ in °2θ, X = 2ε·180/π
+    for ph, e, po in zip(st.phases, phases, pos):
+        _apply_limits(ph, e, phase_limits(opts, e["name"]), po, terms[e["name"]], wl, cell_tol, lor_max)
     inst = profile.to_instrument(wl)
     inst.background = bg.model_copy(deep=True)
+    zl = phase_limits(opts, INSTRUMENT).get("zero")
+    if zl:
+        _set_par(inst.zero_shift, zl.get("value"), zl.get("min"), zl.get("max"))
     ref = rx.Refinement(st, inst, history=False)
     hold = ["instrument.profile.*"]
     if opts.get("zero") != "fit":
@@ -666,6 +807,12 @@ def _fit_pattern(q, I, sigma, meta: dict, phases: Sequence[dict], profile: Instr
                            bic=x.get("bic"), dbic=x.get("dbic"), chosen=x is chosen) for x in runs]
     out.choice = why if len(ok_runs) > 1 else "single model (nothing on auto)"
     out.checks = assess(out)
+    zl = phase_limits(opts, INSTRUMENT).get("zero")
+    if zl and opts.get("zero") == "fit":
+        side = at_bound(out.stats.get("zero"), zl.get("min"), zl.get("max"))
+        if side:
+            out.checks.append(("warn", f"zero shift at your {side} bound "
+                                       f"{zl.get('min') if side == 'lower' else zl.get('max'):.6g} °2θ"))
     return out
 
 
@@ -754,33 +901,60 @@ def _enrich(out, ref, r, wl, phases, opts, chosen, cell_tol, min_size_nm, lor_ma
         s_on, e_on = bool(tm.get("size")), bool(tm.get("strain"))
         cell = {k: out.params.get(pre + f"cell.{k}") for k in ("a", "b", "c")}
         lor = out.params.get(pre + "lor_size", (0.0, None))
+        lim = phase_limits(opts, e["name"])
+        rng = limit_ranges(e, lim, cell_tol, min_size_nm)
         flags = []
-        for k in ("a", "c"):
-            v = cell[k]
-            start = e["cell"][0] if k == "a" or len(e["cell"]) == 1 else e["cell"][2]
-            if v and po["cell"] != "fix" and abs(v[0] / start - 1) > 0.98 * cell_tol:
-                flags.append(f"cell {k} at the ±{cell_tol:.0%} bound")
-        if s_on and lor[0] >= 0.98 * lor_max:
-            flags.append(f"size at the {min_size_nm:g} nm floor (peaks as broad as allowed)")
-        lst = out.params.get(pre + "lor_strain", (0.0, None))[0]
-        if e_on and lst >= 0.98 * STRAIN_MAX * 360.0 / np.pi:
-            flags.append(f"strain at the {100 * STRAIN_MAX:g} % bound (a broad hump, not this phase's peaks)")
-        sup = support[i] if i < len(support) else None
-        if sup is not None and sup < SIGNIF:
-            flags.append(f"phase not seen (support {sup:.1f} σ < {SIGNIF:g})")
         mrows = micro.get(e["name"], [])
         size = next((t for t in mrows if t["path"].endswith("lor_size")), None)
         strain = next((t for t in mrows if t["path"].endswith("lor_strain")), None)
+        size_v = (size or {}).get("value") if s_on else None
+        if s_on and size_v is None and lor[0] and lor[0] > 0:
+            size_v = size_nm_from_lor(lor[0], wl)
+        strain_v = (strain or {}).get("value") if e_on else None
+        if e_on and strain_v is None:
+            lst = out.params.get(pre + "lor_strain", (0.0, None))[0]
+            strain_v = 100 * lst * np.pi / 360.0 if lst is not None else None
+        sc = out.params.get(pre + "scale")
+        checks = [(k, (cell[k] or [None])[0], po["cell"] != "fix") for k in ("a", "c") if k in rng]
+        checks += [("size", size_v, s_on), ("strain", strain_v, e_on), ("scale", (sc or [None])[0], True)]
+        if out.method == "rietveld" and po["biso"] == "fit":
+            checks += [("biso", out.params[k][0], True) for k in sorted(out.params)
+                       if k.startswith(pre + "atoms.") and k.endswith(".biso")]
+        for k, v, refined in checks:
+            lo, hi, ulo, uhi = rng[k]
+            side = at_bound(v, lo, hi) if refined else None
+            if side is None:
+                continue
+            user = ulo if side == "lower" else uhi
+            b = lo if side == "lower" else hi
+            unit = LIMIT_UNITS[k]
+            if user:
+                flags.append(f"{k} at your {side} bound {b:.6g}{(' ' + unit) if unit else ''}")
+            elif k in ("a", "c"):
+                flags.append(f"cell {k} at the ±{cell_tol:.0%} bound")
+            elif k == "size":
+                flags.append(f"size at the {min_size_nm:g} nm floor (peaks as broad as allowed)")
+            elif k == "strain" and side == "upper":
+                flags.append(f"strain at the {100 * STRAIN_MAX:g} % bound (a broad hump, not this phase's peaks)")
+        sup = support[i] if i < len(support) else None
+        if sup is not None and sup < SIGNIF:
+            flags.append(f"phase not seen (support {sup:.1f} σ < {SIGNIF:g})")
+        fixed = {}
+        if not s_on and po["size"] == "fix" and lim.get("size", {}).get("value"):
+            fixed["size"] = lim["size"]["value"]
+        if not e_on and po["strain"] == "fix" and lim.get("strain", {}).get("value"):
+            fixed["strain"] = lim["strain"]["value"]
         out.phases[e["name"]] = dict(
             a=cell["a"], b=cell["b"], c=cell["c"], lor_size=lor,
-            size_nm=(size or {}).get("value") if s_on else None,
+            size_nm=(size or {}).get("value") if s_on else fixed.get("size"),
             size_esd=(size or {}).get("esd") if s_on else None,
             size_z=(size or {}).get("z") if s_on else None,
-            strain_pct=(strain or {}).get("value") if e_on else None,
+            strain_pct=(strain or {}).get("value") if e_on else fixed.get("strain"),
             strain_esd=(strain or {}).get("esd") if e_on else None,
             strain_z=(strain or {}).get("z") if e_on else None,
             support=None if sup is None else float(sup),
-            a_start=e["cell"][0], flags=flags, reliable=not flags,
+            a_start=e["cell"][0], flags=flags, reliable=not flags, fixed=fixed,
+            limits=lim,
             color=e.get("color", ""), options=po, scale=out.params.get(pre + "scale"),
             # integrated intensity of the phase's own curve (∫ dq above the background): the amount
             # measure that exists in Le Bail too (there the scale is degenerate with the intensities)
@@ -929,14 +1103,23 @@ RESULTS_SUFFIX = ".jsonl"
 DEFAULT_RESULTS_DIR = os.path.join(os.path.dirname(PKG_DIR), "refine_results")
 
 
-def setup_of(phases: Sequence[str], options: dict, q_range, median: int, profile_path: Optional[str]) -> dict:
-    """What a series of frame fits shares (results with different setups are never mixed)."""
+def setup_of(phases: Sequence[str], options: dict, q_range, median: int, profile_path: Optional[str],
+             hold_weak: float = 0.0) -> dict:
+    """What a series of frame fits shares (results with different setups are never mixed).
+    hold_weak > 0: second pass holding weak phases at the scan's strongest frame (see fit_scan)."""
     o = dict(FIT_DEFAULTS, **(options or {}))
     po = {n: {k: v for k, v in (o.get("phase_opts") or {}).get(n, {}).items() if v not in (None, "", "=")}
           for n in phases}
     o["phase_opts"] = {n: v for n, v in po.items() if v}
-    return dict(phases=list(phases), options=o, q_range=[float(q_range[0]), float(q_range[1])],
-                median=int(median or 0), profile=os.path.basename(profile_path) if profile_path else "auto")
+    lim = clean_limits(o, phases)
+    o.pop("limits", None)
+    if lim:
+        o["limits"] = lim
+    d = dict(phases=list(phases), options=o, q_range=[float(q_range[0]), float(q_range[1])],
+             median=int(median or 0), profile=os.path.basename(profile_path) if profile_path else "auto")
+    if hold_weak and hold_weak > 0:
+        d["hold_weak"] = round(float(hold_weak), 4)
+    return d
 
 
 def setup_id(setup: dict) -> str:
@@ -956,6 +1139,10 @@ def setup_label(setup: dict) -> str:
         extra.append(f"bg {o.get('bg_terms')}")
     if o.get("phase_opts"):
         extra.append("per-phase options")
+    if o.get("limits"):
+        extra.append("limits")
+    if setup.get("hold_weak"):
+        extra.append(f"weak phases held below {100 * setup['hold_weak']:g} %")
     return f"{meth} {'+'.join(setup['phases'])}, q {q0:g}–{q1:g}" + (f" ({', '.join(extra)})" if extra else "")
 
 
@@ -1121,17 +1308,105 @@ def fit_scan(job: dict, emit) -> dict:
                 f.write(json.dumps(rec) + "\n")
         emit(rec)
 
-    workers = max(1, min(int(job.get("workers") or 1), len(tasks)))
-    if workers == 1:
-        for t in tasks:
-            done(_scan_task(t))
-    else:
-        from concurrent.futures import ProcessPoolExecutor, as_completed
-        with ProcessPoolExecutor(max_workers=workers) as ex:
-            for fu in as_completed([ex.submit(_scan_task, t) for t in tasks]):
-                done(fu.result())
-    return dict(ok=True, kind="scan", key=src.key, n_frames=nf, fitted=n_ok, failed=n_fail,
-                skipped=len(skip), seconds=time.time() - t0, results=path or "", setup_id=sid)
+    def run(ts):
+        workers = max(1, min(int(job.get("workers") or 1), len(ts)))
+        if not ts:
+            return
+        if workers == 1:
+            for t in ts:
+                done(_scan_task(t))
+        else:
+            from concurrent.futures import ProcessPoolExecutor, as_completed
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                for fu in as_completed([ex.submit(_scan_task, t) for t in ts]):
+                    done(fu.result())
+
+    run(tasks)
+    n_held = 0
+    hw = float(setup.get("hold_weak") or 0.0)
+    if hw > 0 and path and tasks:
+        # second pass: a phase much weaker than at its strongest frame of the scan is refitted with
+        # its cell, size and strain held at that frame's values (amount free): no runaway parameters
+        plan = weak_plan(read_records(path), hw)
+        by_frame = {t[9]["frame"]: t for t in tasks}
+        again = []
+        for fr, held in sorted(plan.items()):
+            if fr not in by_frame:
+                continue
+            t = list(by_frame[fr])
+            t[8] = held_setup(setup, held)
+            t[9] = dict(t[9], held={n: h["frame"] for n, h in held.items()}, time=time.time())
+            again.append(tuple(t))
+        n_held = len(again)
+        run(again)
+    return dict(ok=True, kind="scan", key=src.key, n_frames=nf, fitted=n_ok - n_held, failed=n_fail,
+                skipped=len(skip), held=n_held, seconds=time.time() - t0, results=path or "", setup_id=sid)
+
+
+def read_records(path: str) -> Dict[int, dict]:
+    """Latest record per frame of a results file (later lines replace earlier ones)."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if not r.get("header") and "frame" in r:
+                    out[int(r["frame"])] = r
+    except OSError:
+        pass
+    return out
+
+
+def weak_plan(recs: Dict[int, dict], frac: float) -> Dict[int, Dict[str, dict]]:
+    """Frames to refit with weak phases held: {frame: {phase: reference record values}}.
+
+    Reference of a phase = its strongest frame (largest integrated intensity) among the fitted frames,
+    if the phase is seen there (support ≥ SIGNIF). Weak = intensity below frac × the reference's, or
+    not seen (support < SIGNIF). Frames already refitted with that phase held are not planned again.
+    """
+    ok = {fr: r for fr, r in recs.items() if r.get("ok")}
+    names = sorted({n for r in ok.values() for n in (r.get("phases") or {})})
+    plan: Dict[int, Dict[str, dict]] = {}
+    for n in names:
+        amt = {fr: (r["phases"].get(n) or {}).get("area") for fr, r in ok.items()}
+        amt = {fr: a for fr, a in amt.items() if a is not None and np.isfinite(a)}
+        if not amt:
+            continue
+        ref = max(amt, key=amt.get)
+        rd = ok[ref]["phases"][n]
+        if (rd.get("support") or 0) < SIGNIF or amt[ref] <= 0:
+            continue
+        for fr, a in amt.items():
+            d = ok[fr]["phases"][n]
+            if fr == ref or (ok[fr].get("held") or {}).get(n) is not None:
+                continue
+            if a < frac * amt[ref] or (d.get("support") is not None and d["support"] < SIGNIF):
+                plan.setdefault(fr, {})[n] = dict(frame=ref, a=(rd.get("a") or [None])[0],
+                                                  c=(rd.get("c") or [None])[0], size=rd.get("size_nm"),
+                                                  strain=rd.get("strain_pct"))
+    return plan
+
+
+def held_setup(setup: dict, held: Dict[str, dict]) -> dict:
+    """Setup copy whose options hold these phases' cell, size and strain at the given values."""
+    s2 = json.loads(json.dumps(setup))
+    o = s2["options"]
+    po, lim = o.setdefault("phase_opts", {}), o.setdefault("limits", {})
+    for n, h in held.items():
+        po[n] = dict(po.get(n) or {}, cell="fix", size="fix", strain="fix")
+        if o.get("method") == "rietveld":
+            po[n]["biso"] = "fix"
+        ln = dict(lim.get(n) or {})
+        for k, v in (("a", h.get("a")), ("c", h.get("c")), ("size", h.get("size")), ("strain", h.get("strain"))):
+            if v is not None:
+                ln[k] = {"value": float(v)}
+            else:
+                ln.pop(k, None) if k in ("size", "strain") else None
+        lim[n] = ln
+    return s2
 
 
 def collect_results(results_dir: str, emit) -> dict:

@@ -229,6 +229,33 @@ def main():
     check(rp.fitter.busy() or rp.fitter.queue, "new scan queued automatically")
     check(wait(lambda: not rp.fitter.busy() and not rp.fitter.queue, 120, app), "automatic fit finished")
     rp.chk_sauto.setChecked(False)
+    # weak phases held at the scan's strongest frame (second pass): a new series
+    rp.chk_hold.setChecked(True)
+    rp.spin_hold.setValue(50)
+    before = set(rp.fitter.store)
+    rp.fit_this_scan()
+    check(wait(lambda: not rp.fitter.busy() and not rp.fitter.queue, 600, app), "fit with weak phases held finished")
+    print("     ", rp.lbl_scan.text())
+    sid_h = next(iter(set(rp.fitter.store) - before), None)
+    rh = rp.fitter.store.get(sid_h, {}).get(key, {})
+    held = {fr: r.get("held") for fr, r in rh.items() if r.get("held")}
+    check(bool(held) and "refitted with weak phases held" in rp.lbl_scan.text()
+          and "held below 50 %" in rp.fitter.setups.get(sid_h, {}).get("label", ""), f"frames refitted with held phases: {held}")
+    ok_h = True
+    for fr, hd in held.items():
+        for n, ref in hd.items():
+            ref_rec = rh.get(ref, {})
+            ok_h &= ref not in held or n not in (held.get(ref) or {})
+            ok_h &= abs(rh[fr]["phases"][n]["a"][0] - ref_rec["phases"][n]["a"][0]) < 1e-9
+            ok_h &= (rh[fr]["phases"][n]["a"][1] in (None, 0))
+    check(ok_h, "held phase's cell = its strongest frame's, not refined")
+    fr0, hd0 = next(iter(held.items())) if held else (None, {})
+    tw.refresh()
+    tw.cmb_setup.setCurrentIndex(max(0, tw.cmb_setup.findData(sid_h)))
+    n0 = next(iter(hd0), None)
+    check(n0 is not None and np.isnan(tw.value(rh[fr0], n0, "a")[0]) and np.isfinite(tw.value(rh[fr0], n0, "amount")[0]),
+          "trends: no cell for a held phase in that frame, amount kept")
+    rp.chk_hold.setChecked(False)
     rp.save_settings()
     w.close()
     app.processEvents()
@@ -239,7 +266,7 @@ def main():
     rp2 = w2.refine_panel
     check(wait(lambda: rp2.fitter.store and not rp2.fitter.busy(), 120, app), "saved results read at start")
     n = sum(len(v) for d in rp2.fitter.store.values() for v in d.values())
-    check(n == 6 and rp2.fitter.setups.get(sid, {}).get("label", "").startswith("Le Bail"),
+    check(n == 9 and rp2.fitter.setups.get(sid, {}).get("label", "").startswith("Le Bail"),
           f"{n} saved frame fits, setup {rp2.fitter.setups.get(sid, {}).get('label')!r}")
     check(rp2.phase_combos.get("Ir", {}).get("cell") is not None
           and rp2.phase_combos["Ir"]["cell"].currentText() == "fix", "per-phase options remembered")

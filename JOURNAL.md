@@ -4,6 +4,36 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.19.0: limits set by hand; weak phases held in scan fits
+
+**Request.** Bounds (and fixed values) for the fitted / fixed parameters of the Le Bail / Rietveld fit:
+a Ti phase "explodes" when its amount goes down, where it should stay about the same.
+
+**Decisions.**
+- Limits are values, not new modes: fit / fix stays in the phase table; the *Limits…* table adds Value
+  (start of a fitted parameter or the value a fixed one is held at), Min and Max, in the user's units (Å,
+  nm, %, Å², °2θ), converted to rietx's lor_size / lor_strain (°2θ) in the engine. Empty = the old guard
+  rails, now centred on the typed value. A fixed size / strain with a value keeps that broadening (before,
+  "fix" meant none).
+- rietx validates every assignment: bounds are opened, the value set (clipped), then the bounds set
+  (setting min first failed with "value 0 outside bounds" and the GUI kept showing the previous fit).
+- The fit flags a parameter on a bound set by hand ("size at your lower bound 30 nm"), like the guard rails.
+- For the "it should have stayed the same" case a bound alone is not enough when the phase is nearly
+  gone (it then sits on the bound). Scan fits get a second pass: per phase the strongest frame of the scan
+  is the reference, and frames where the phase is below x % of it (or not seen) are refitted with its cell,
+  size and strain fixed there, amount free. Those frames then carry no cell / size / strain for that phase
+  in the trends (NaN, not the copied value: it was not measured there). Held frames are not planned again;
+  a frame that becomes the strongest later does not trigger refits of earlier jobs.
+- Limits and the hold are part of the setup id: a new series, never mixed with the old.
+
+**Tests.** test_core: limit parsing, effective ranges (cubic / hexagonal), bound detection, setup ids,
+weak-phase plan and held setup. refine_gui_test: limits table (11 rows, no c for cubic), value from the
+last fit, Pt a fixed at 3.9300 → 3.93 exactly, Ir size in 30–40 nm → 30.0 and flagged "at your lower bound".
+scanfit_test: hold below 50 % → frame 60 refitted with Pt held at frame 50 (cell equal, no esd), trends
+show no Pt a there but its amount. All other tests OK.
+
+---
+
 ## 2026-12-05 — v0.18.1: heatmap lines as thick as the pattern lines
 
 **Request.** In the viewer heatmap, lines should be as thick as in the diffractogram, including the
