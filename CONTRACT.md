@@ -301,11 +301,11 @@ the scan list*; the scan filter (`1-20`, empty = all) applies to that choice onl
 scans take only that choice's new scans. The status line names the sample.
 When a sample gets no positions, its row says why, in red ("⚠ no positions: …": no master file found —
 the tooltip lists every path tried —, h5py not installed, or the read error), not only in the status bar.
-`run_viewer.bat` installs packages missing from `requirements.txt` after a `git pull` (binary packages
-only). h5py has no Windows package for Python 3.15: on 3.15 the viewer reads the master files through the
-refinement environment's Python (`.venv-refine/…/python -m xrdlive.samples MASTER MOTORS` → JSON, in the
-worker thread, no console window); `run_viewer.bat` / `install_refine.bat` put h5py into `.venv-refine`.
-Without either, the sample's row says "install the refinement environment (install_refine.bat)".
+`run_viewer.bat` installs packages missing from `requirements.txt` after a `git pull` (binary only), and
+says to run `install.bat` once if the `.venv` uses an unsupported Python. h5py is in the one environment;
+for an older install whose `.venv` has no h5py, the master files are read through `.venv-refine`'s Python
+if it exists (`python -m xrdlive.samples MASTER MOTORS` → JSON, worker thread, no console window); else
+the sample's row says "h5py is not installed: run install.bat once".
 Layout: at the beamline `…/RAW_DATA/<sample>/…` and `…/PROCESSED_DATA/<sample>/…` side by side (tested
 with the master in such a tree: found in RAW_DATA, and the PROCESSED copy's links resolve). New samples are ticked; the unticked ones
 are remembered (`samples_off`).
@@ -372,7 +372,8 @@ Module `xrdlive/refine.py` (command line `python -m xrdlive.refine …`, since 0
 *Refinement (rietx)* tab of the viewer (`xrdlive/refine_panel.py`, since 0.4.0, R8–R11).
 
 **R1 — Optional dependency.** Engine: **rietx** (rietx.org, MIT), installed with
-`install_refine.bat` into a separate `.venv-refine` (needs Python 3.11–3.14: gemmi has no 3.15 wheels yet; the batch file picks one with `py`). The viewer never imports
+`install.bat` into the program's one `.venv` (since 0.23; Python 3.11–3.14, picked with `py`: gemmi and h5py
+have no 3.15 wheels yet; a `.venv` on another Python is replaced). `install_refine.bat` runs `install.bat`. The viewer never imports
 rietx and works without it. `refine.py` imports it lazily (only when a fit or calibration runs) and
 fails with an explanation if missing.
 
@@ -459,8 +460,8 @@ phases (turbostratic C) cannot be refined.
 
 **R8 — Engine process (GUI).** The viewer runs every calibration and fit as a separate process,
 `<engine> -m xrdlive.refine job`, with the job as JSON on stdin and the result as one
-`XRDLIVE_RESULT {json}` line on stdout. Engine = this Python if it has rietx, else the repository's
-`.venv-refine`. Without an engine the tab still shows profiles and the match flag; *Calibrate* and *Fit
+`XRDLIVE_RESULT {json}` line on stdout. Engine = this Python if it has rietx (the normal case: one
+environment), else an older second environment `.venv-refine`. Without an engine the tab still shows profiles and the match flag; *Calibrate* and *Fit
 frame* are disabled with the reason. One job at a time; a job is killed after 300 s. The GUI never
 waits for a job.
 
@@ -606,7 +607,7 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 | Check | Command |
 |---|---|
 | Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM, peak normalization, Gaussian peak fit B16, scan-number sort) | `python tests/test_core.py` or `python -m pytest -q` |
-| Calibration and Le Bail (R3, R5, R6), with rietx | `.venv-refine\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
+| Calibration and Le Bail (R3, R5, R6), with rietx | `.venv\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
 | Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans, slider on its own line, pins of the last session: prompt, Load, Not now) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
 | Scan list columns B3 (No. column, resize/move/hide/sort, kept over polls and restarts) and peak fit B16 (range typed and dragged, current-frame overlay in raw / displayed modes, pins, frames of all scans with a window, end-point count, automatic fit of a new scan, plots with error bars vs scan number, go-to, table sorting, export, settings) | `python tools/fit_test.py <folder with ≥ 2 scans> [q0 q1 scan-no]` |

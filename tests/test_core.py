@@ -439,7 +439,7 @@ def test_sample_structure_reports_why_no_positions():
             sys.modules.pop("h5py", None)
         else:
             sys.modules["h5py"] = saved
-    assert not st["positions"] and "h5py is not installed" in st["errors"][0] and "install_refine" in st["errors"][0]
+    assert not st["positions"] and "h5py is not installed" in st["errors"][0] and "install.bat" in st["errors"][0]
 
 
 if __name__ == "__main__":

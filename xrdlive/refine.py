@@ -84,8 +84,8 @@ def require_rietx():
 
 
 def engine_python() -> Optional[str]:
-    """Python interpreter that can run rietx jobs: this one if it has rietx, else the
-    repository's .venv-refine (made by install_refine.bat). None if neither."""
+    """Python interpreter that can run rietx jobs: this one if it has rietx (one environment, made by
+    install.bat since v0.23), else an older second environment .venv-refine. None if neither."""
     if HAVE_RIETX:
         return sys.executable
     root = os.path.dirname(PKG_DIR)

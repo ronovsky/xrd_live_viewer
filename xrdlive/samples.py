@@ -203,8 +203,8 @@ def read_master(path: str, motors: Sequence[str] = DEFAULT_MOTORS) -> Dict[int, 
 
 
 def helper_python() -> Optional[str]:
-    """Another Python of this repository that may have h5py (.venv-refine: Python 3.11–3.14; h5py has no
-    wheels for 3.15, the viewer's own Python)."""
+    """The older second environment (.venv-refine, before v0.23), which may have h5py when the viewer's
+    own .venv was made with Python 3.15 (no h5py package): kept so such an install still works."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for p in (os.path.join(root, ".venv-refine", "Scripts", "python.exe"),
               os.path.join(root, ".venv-refine", "bin", "python")):
@@ -220,8 +220,8 @@ def read_master_any(path: str, motors: Sequence[str] = DEFAULT_MOTORS, timeout: 
     except ImportError:
         py = helper_python()
         if py is None:
-            raise ImportError("h5py is not installed (and has no package for this Python); install the "
-                              "refinement environment (install_refine.bat): its Python reads the master files")
+            raise ImportError("h5py is not installed: run install.bat once (one environment with h5py and "
+                              "rietx, Python 3.11–3.14)")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         r = subprocess.run([py, "-m", "xrdlive.samples", path, ",".join(motors)], capture_output=True, text=True,
                            encoding="utf-8", timeout=timeout, creationflags=flags,
@@ -229,7 +229,8 @@ def read_master_any(path: str, motors: Sequence[str] = DEFAULT_MOTORS, timeout: 
         if r.returncode != 0:
             tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or ["?"]
             if "No module named 'h5py'" in tail[0]:
-                raise ImportError("h5py is missing in .venv-refine too: run install_refine.bat (or run_viewer.bat)")
+                raise ImportError("h5py is not installed: run install.bat once (one environment with h5py and "
+                                  "rietx, Python 3.11–3.14)")
             raise RuntimeError(f"reading the master in .venv-refine failed: {tail[0]}")
         return {int(k): v for k, v in json.loads(r.stdout).items()}
     return read_master(path, motors)

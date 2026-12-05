@@ -2,7 +2,7 @@
 
 rietx runs in a separate process (``python -m xrdlive.refine job``), started with QProcess, so
 the viewer needs neither rietx nor a recent Python, and the GUI never waits for a fit.
-The engine is this Python if it has rietx, else the repository's ``.venv-refine``.
+The engine is this Python if it has rietx (one environment, install.bat), else an older ``.venv-refine``.
 """
 from __future__ import annotations
 
@@ -337,7 +337,7 @@ class RefinePanel(QtWidgets.QWidget):
         self._grow_timer.start()
 
         if self.engine is None:
-            msg = ("rietx not found: run install_refine.bat (needs Python ≥ 3.11). "
+            msg = ("rietx not found: run install.bat once (one environment for everything, Python 3.11–3.14). "
                    "Profiles can be viewed; calibration and fits are disabled.")
             for w in (self.btn_cal, self.btn_fit, self.btn_fit_scan, self.btn_fit_scans, self.chk_sauto):
                 w.setEnabled(False)

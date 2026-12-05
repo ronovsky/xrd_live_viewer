@@ -14,7 +14,7 @@ the design notes and change history.
 
 ## Install (Windows)
 
-You need Python 3.10 or newer (`py --version`) and git.
+You need Python 3.11–3.14 (`py -0` lists them) and git. Python 3.15 alone is not enough: rietx (gemmi) and h5py have no Windows packages for it yet; install 3.14 next to it with `py install 3.14` (or `winget install -e --id Python.Python.3.14`).
 
 ```powershell
 git clone <repo-url> xrd_live_viewer
@@ -22,7 +22,7 @@ cd xrd_live_viewer
 .\install.bat
 ```
 
-`install.bat` creates a `.venv` folder and installs numpy, PySide6 and pyqtgraph.
+`install.bat` picks a Python 3.14 … 3.11 and creates **one** `.venv` with everything: the viewer (numpy, PySide6, pyqtgraph), h5py (sample positions) and rietx (Le Bail / Rietveld fits). A `.venv` made earlier with another Python (e.g. 3.15) is replaced; the old second environment `.venv-refine` is no longer needed and can be deleted. After a `git pull`, `run_viewer.bat` installs packages that were added.
 
 ## Run
 
@@ -63,23 +63,19 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Samples | The list above the scans has one row per sample folder. Tick the ones to look at (right-click: *Only this sample*); the scan list, automatic pins and auto-open follow. |
 | Trends per position | In *Peak fit…* and *Trends…*, box *Positions and scans*: tick *one series per sample position* for a curve (and heatmap) per position (P1 = most scans) and tick which positions to show. *leave out scans* (e.g. `4, 54, 60-62`), or right-click a point / heatmap cell → *Leave out scan*. Aborted scans are left out by default. |
 | Motor axis | With a master file, the heatmap has a second y axis on the right: the scanned motor (e.g. h1tz in mm) at each frame; the frame label shows its value too. |
-| Sample positions | Need h5py. On Python 3.15 (no h5py package yet) the refinement environment reads them: run `install_refine.bat` once; `run_viewer.bat` adds h5py to it. Read from the Bliss master file in RAW_DATA (found next to PROCESSED_DATA, or set *RAW data* in *Experiment folder*). Scans at the same position (same scanned motor and range, same h1\*, sa\*, n\*, fty, ftz, fzh) get the same *Pos.*: P1 has the most scans; alignment scans are grey. Hover a sample for its positions. |
+| Sample positions | Read from the Bliss master file in RAW_DATA (found next to PROCESSED_DATA, or set *RAW data* in *Experiment folder*). Scans at the same position (same scanned motor and range, same h1\*, sa\*, n\*, fty, ftz, fzh) get the same *Pos.*: P1 has the most scans; alignment scans are grey. Hover a sample for its positions. |
 | Scan list columns | *No.* shows the scan number. Drag column edges to resize, drag headers to reorder, click a header to sort, right-click the header to hide/show columns or fit them. The layout is remembered |
 | Peak FWHM / amplitude vs scan | *Peak fit…* (or F) opens the analysis window. Set the q range (type it, drag the orange region, or *= view*), the number of end points averaged for the linear background, then tick *fit all pinned frames* and/or give frames (e.g. `15`, average −2/+3) and scans (`101-120`) and press *Fit these scans*. Tick *fit every new scan automatically* to keep it running. Amplitude, FWHM and centre are plotted against scan number with error bars; click a point to open that frame; *Export table…* |
 | Pins after a restart | The pinned frames are remembered. At the next start the viewer asks whether to load them again (*Load* / *Not now*); *Not now* keeps them for the right-click menu of the pin list |
 | Colour scale | drag the levels in the histogram to the right of the heatmap |
 
-## Phase fitting with rietx (optional)
+## Phase fitting with rietx
 
-Needs Python 3.11–3.14 (rietx depends on gemmi, which has no Windows wheels for Python 3.15 yet). The viewer itself can stay on 3.15: `install_refine.bat` picks a 3.11–3.14 found by `py` for a separate `.venv-refine`. If none is installed, install one next to 3.15 with `py install 3.14` (or `winget install -e --id Python.Python.3.14`) and run it again:
-
-```powershell
-.\install_refine.bat
-```
+rietx is installed by `install.bat` into the same `.venv` (`install_refine.bat` now just runs `install.bat`).
 
 ### In the viewer: the *Refinement (rietx)* tab
 
-The tab sits next to *Data & display*. The viewer runs rietx from `.venv-refine` in the background.
+The tab sits next to *Data & display*. The viewer runs rietx in a separate process (same `.venv`) in the background.
 
 | What | How |
 |---|---|
@@ -105,7 +101,7 @@ The tab sits next to *Data & display*. The viewer runs rietx from `.venv-refine`
 provides the energy, mask and distance. Do this again whenever the setup changes.
 
 ```powershell
-.venv-refine\Scripts\python -m xrdlive.refine calibrate "\\path\to\CeO2_0000.xye" --plot --out "\\path\to\experiment\instrument_profiles"
+.venv\Scripts\python -m xrdlive.refine calibrate "\\path\to\CeO2_0000.xye" --plot --out "\\path\to\experiment\instrument_profiles"
 ```
 
 **2. Check which calibration a scan will use.** It must match the scan's wavelength, mask and
@@ -113,13 +109,13 @@ distance, and be the latest one measured before the scan; otherwise a built-in d
 with the reason printed.
 
 ```powershell
-.venv-refine\Scripts\python -m xrdlive.refine profiles --profiles "\\path\to\experiment\instrument_profiles" --for "\\path\to\scan.zip"
+.venv\Scripts\python -m xrdlive.refine profiles --profiles "\\path\to\experiment\instrument_profiles" --for "\\path\to\scan.zip"
 ```
 
 **3. Le Bail fit of one frame.** Results flagged UNRELIABLE hit the ±2 % cell or 2 nm size limits. Options: `--method lebail|rietveld --cell fit|fix --size auto|fit|fix --strain auto|fit|fix --zero fix|fit --bg auto|N` (Rietveld: `--biso fix|fit --texture none|sh4|sh6`); the quality checks are printed at the end.
 
 ```powershell
-.venv-refine\Scripts\python -m xrdlive.refine lebail "\\path\to\scan.zip" --frame 80 --phases Pt,Ir --q 4.3,5.6 --median 7 --plot fit.png --profiles "\\path\to\experiment\instrument_profiles"
+.venv\Scripts\python -m xrdlive.refine lebail "\\path\to\scan.zip" --frame 80 --phases Pt,Ir --q 4.3,5.6 --median 7 --plot fit.png --profiles "\\path\to\experiment\instrument_profiles"
 ```
 
 Details: [CONTRACT.md §6](CONTRACT.md).

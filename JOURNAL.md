@@ -4,6 +4,25 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.23.0: one environment for the whole program
+
+**Request.** One environment instead of `.venv` (viewer) + `.venv-refine` (rietx, and since v0.22.3 h5py).
+
+**Decision.** The split existed only because `py -3` made the viewer's `.venv` with the newest Python
+(3.15), for which gemmi (rietx) and h5py have no Windows wheels. Every dependency has 3.14 wheels, so
+`install.bat` now picks Python 3.14 … 3.11 (as install_refine.bat did), replaces a `.venv` made with
+another Python, and installs everything from one requirements.txt (gemmi and h5py binary-only: nothing
+is compiled). The fit engine stays a separate process (stoppable, timeout) but runs the same `.venv`
+Python. install_refine.bat calls install.bat; requirements-refine.txt includes requirements.txt.
+run_viewer.bat installs added packages, or says to run install.bat on an unsupported Python. The
+`.venv-refine` fallbacks (engine, master reading) stay for installs not yet redone.
+
+**Tests.** install.bat in a fresh copy of the repo: `.venv` on Python 3.14.8, "viewer, h5py, rietx 1.13.0
+OK"; with a `.venv` made by Python 3.10 it is replaced. In that environment: samples_test OK (positions
+read directly), refine_gui_test OK with the engine = the same `.venv` Python. All other tests OK.
+
+---
+
 ## 2026-12-05 — v0.22.3: sample positions on Python 3.15 (h5py read through .venv-refine)
 
 **Report.** With v0.22.2 run_viewer.bat tried to install h5py on the user's PC and failed: the viewer
