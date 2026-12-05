@@ -137,3 +137,70 @@ def group_order(labels: List[str]) -> List[str]:
 def series_label(sample: Optional[str], pid: Optional[str], multi_sample: bool) -> str:
     parts = ([sample] if (multi_sample and sample) else []) + ([pid] if pid else [])
     return " ".join(parts)
+
+
+OPEN_SAMPLE, TICKED_SAMPLES = "__open__", "__ticked__"
+
+
+class SampleChoice(QtWidgets.QComboBox):
+    """Which sample's scans 'Fit these scans' (and the automatic fits of new scans) use: the sample of the
+    scan open in the main window (default), one sample by name, or all samples ticked in the scan list.
+    Scan numbers restart in every sample, so a scan filter like '1-3' needs a sample."""
+
+    def __init__(self, win, settings_key: str):
+        super().__init__()
+        self.win = win
+        self._key = settings_key
+        self.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(8)
+        self.setToolTip("Sample whose scans are fitted ('Fit these scans', and new scans when fitting "
+                        "automatically): the sample of the scan shown in the main window, one sample, or all "
+                        "samples ticked in the scan list")
+        self._want = win.settings.value(settings_key, OPEN_SAMPLE, str)
+        win.sample_choices.append(self)
+        self.refresh()
+        self.currentIndexChanged.connect(self._changed)
+
+    def open_sample(self) -> Optional[str]:
+        k = self.win.current_key or (self.win.scan.key if self.win.scan is not None else None)
+        return self.win.sample_of(k) if k else None
+
+    def refresh(self):
+        cur = self.currentData() or self._want
+        op = self.open_sample()
+        self.blockSignals(True)
+        self.clear()
+        self.addItem("open scan's sample" + (f" ({op})" if op else ""), OPEN_SAMPLE)
+        for n in self.win.sample_names():
+            self.addItem(n, n)
+        self.addItem("all samples ticked in the scan list", TICKED_SAMPLES)
+        i = self.findData(cur)
+        if i < 0 and cur not in (OPEN_SAMPLE, TICKED_SAMPLES):   # a remembered sample not (yet) found
+            self.addItem(f"{cur} (no scans found)", cur)
+            i = self.count() - 1
+        self.setCurrentIndex(max(i, 0))
+        self.blockSignals(False)
+
+    def _changed(self, *_):
+        self._want = self.currentData() or OPEN_SAMPLE
+        interlog.action("fit scans of", self.describe())
+
+    def accepts(self, key: str) -> bool:
+        d = self.currentData() or OPEN_SAMPLE
+        if d == TICKED_SAMPLES:
+            return self.win.sample_shown(key)
+        if d == OPEN_SAMPLE:
+            op = self.open_sample()
+            return op is None or self.win.sample_of(key) == op
+        return self.win.sample_of(key) == d
+
+    def describe(self) -> str:
+        d = self.currentData() or OPEN_SAMPLE
+        if d == TICKED_SAMPLES:
+            return "the ticked samples (" + ", ".join(self.win.shown_samples()) + ")"
+        if d == OPEN_SAMPLE:
+            return self.open_sample() or "the open scan's sample"
+        return d
+
+    def save(self):
+        self.win.settings.setValue(self._key, self.currentData() or OPEN_SAMPLE)

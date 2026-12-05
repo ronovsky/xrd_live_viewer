@@ -294,9 +294,32 @@ def load_profiles(dirs: Sequence[str] = (DEFAULT_PROFILE_DIR,), include_default:
     return out
 
 
+#: a calibration whose refinement failed (not CeO₂, wrong file, diverged) must never be chosen
+#: automatically: Rwp above this, or a zero shift beyond CAL_ZERO_MAX (° 2θ)
+CAL_RWP_MAX = 0.35
+CAL_ZERO_MAX = 0.5
+
+
+def calibration_problem(p: InstrumentProfile) -> str:
+    """'' for a usable calibration, else why it failed (the built-in default is never 'failed')."""
+    if p is None or p.is_default:
+        return ""
+    probs = []
+    if p.rwp is not None and np.isfinite(p.rwp) and p.rwp > CAL_RWP_MAX:
+        probs.append(f"Rwp {p.rwp:.2f} > {CAL_RWP_MAX:g}")
+    z = (p.widths or {}).get("zero")
+    if z is not None and np.isfinite(z) and abs(z) > CAL_ZERO_MAX:
+        probs.append(f"zero shift {z:+.2f}° 2θ")
+    return ("failed calibration (" + ", ".join(probs) + ")") if probs else ""
+
+
 def mismatch(p: InstrumentProfile, meta: dict) -> List[str]:
-    """Reasons why profile `p` does not match a pattern with header `meta` (empty = compatible)."""
+    """Reasons why profile `p` does not match a pattern with header `meta` (empty = compatible).
+    A failed calibration (calibration_problem) never matches."""
     why = []
+    bad = calibration_problem(p)
+    if bad:
+        why.append(bad)
     wl = scanio.wavelength_A(meta)
     if wl and abs(wl - p.wavelength_A) / wl > WL_TOL:
         why.append(f"wavelength {p.wavelength_A:.5f} ≠ {wl:.5f} Å")
@@ -318,13 +341,18 @@ def select_profile(profiles: Sequence[InstrumentProfile], meta: dict, when: floa
     """
     real = [p for p in profiles if not p.is_default]
     ok = [p for p in real if not mismatch(p, meta)]
+    # failed calibrations that would otherwise match: skipped, and said so
+    failed = [p for p in real if calibration_problem(p)
+              and all(r.startswith("failed calibration") for r in mismatch(p, meta))]
+    skip = (f"; skipped {len(failed)} failed calibration(s): "
+            + ", ".join(f"{p.name} ({calibration_problem(p)[20:-1]})" for p in failed)) if failed else ""
     if ok:
         before = [p for p in ok if p.t_valid <= when]
         if before:
             p = max(before, key=lambda p: p.t_valid)
-            return p, f"calibration {p.name} (measured {p.valid_from}, before this pattern)"
+            return p, f"calibration {p.name} (measured {p.valid_from}, before this pattern){skip}"
         p = min(ok, key=lambda p: p.t_valid)
-        return p, f"calibration {p.name} (measured {p.valid_from}, AFTER this pattern: no earlier one matches)"
+        return p, f"calibration {p.name} (measured {p.valid_from}, AFTER this pattern: no earlier one matches){skip}"
     defaults = [p for p in profiles if p.is_default]
     if defaults:
         d = defaults[0]
@@ -332,7 +360,7 @@ def select_profile(profiles: Sequence[InstrumentProfile], meta: dict, when: floa
         note = "built-in default" + (f" — does not match: {'; '.join(why)}; widths unreliable" if why else "")
         if real:
             note += f" (no calibration matches; e.g. {real[0].name}: {'; '.join(mismatch(real[0], meta))})"
-        return d, note
+        return d, note + skip
     return None, "no instrument profile available"
 
 
@@ -1589,6 +1617,8 @@ def main(argv=None):
         ip, out = calibrate(a.file, a.standard, qr, a.out, a.name, a.a, a.valid_from)
         print(ip.describe())
         print(f"status {out.status}, Rwp {out.rwp:.4f}, {out.seconds:.1f} s -> {ip.path}")
+        if calibration_problem(ip):
+            print(f"✖ {calibration_problem(ip)}: is this the standard's pattern? It is never chosen automatically.")
         if ip.notes:
             print(ip.notes)
         for d in out.diagnostics:
@@ -1601,7 +1631,8 @@ def main(argv=None):
     elif a.cmd == "profiles":
         profs = load_profiles([a.profiles])
         for pr in profs:
-            print(pr.describe())
+            bad = calibration_problem(pr)
+            print(("✖ " + bad + ": " if bad else "") + pr.describe())
         if a.for_:
             sc, meta, when = _load_frame(a.for_, a.frame)
             pr, why = select_profile(profs, meta, when)

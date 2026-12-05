@@ -245,6 +245,17 @@ def test_profile_selection_rules():
     meta3 = dict(meta, **{"poni.dist": "0.9"})
     p, why = select_profile(profs, meta3, _from_iso("2026-12-01T15:00:00"))
     assert p.is_default and "distance" in why
+    # a failed calibration (not CeO2, diverged) is never chosen automatically, and the note says so
+    from xrdlive.refine import calibration_problem, mismatch
+    bad = _prof("cal_noon_failed", "2026-12-01T12:30:00")
+    bad.rwp, bad.widths = 0.77, {"u": 426.0, "zero": -7.3}
+    assert "Rwp 0.77" in calibration_problem(bad) and "zero shift" in calibration_problem(bad)
+    assert calibration_problem(profs[0]) == "" and calibration_problem(profs[-1]) == ""
+    p, why = select_profile(profs + [bad], meta, _from_iso("2026-12-01T15:00:00"))
+    assert p.name == "cal_morning" and "skipped 1 failed" in why and "cal_noon_failed" in why
+    p, why = select_profile([bad, profs[-1]], meta, _from_iso("2026-12-01T15:00:00"))
+    assert p.is_default and "failed calibration" in why
+    assert any(r.startswith("failed calibration") for r in mismatch(bad, meta))   # flagged when chosen by hand
 
 
 def test_manual_profile_and_widths(tmp_path=None):

@@ -20,7 +20,7 @@ from PySide6.QtCore import Qt
 from . import interlog
 from .compare import PALETTE, FrameFetcher, Pinned, parse_frames, scan_filter, scan_no
 from .peakfit import PeakFit, fit_gaussian
-from .seriesfilter import SeriesFilter, leave_out_menu
+from .seriesfilter import SampleChoice, SeriesFilter, leave_out_menu
 from .widgets import SORT_ROLE, SortTableItem, adjustable_columns, fit_columns, save_columns, thick_edges
 
 MAX_TARGETS = 3000
@@ -122,7 +122,9 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
         self.btn_cur.setToolTip("Take the current frame and the averaging window of the frame slider")
         self.ed_scans = QtWidgets.QLineEdit(s.value("fit_scans", "", str))
         self.ed_scans.setPlaceholderText("scans, e.g. 101-120 (empty = all)")
-        self.ed_scans.setToolTip("Scan numbers and ranges, or parts of the name; empty = all scans in the list")
+        self.ed_scans.setToolTip("Scan numbers and ranges, or parts of the name, of the sample chosen above; "
+                                 "empty = all its scans")
+        self.cmb_sample = SampleChoice(win, "fit_sample")
         self.btn_fit = QtWidgets.QPushButton("Fit these scans")
         self.chk_auto = QtWidgets.QCheckBox("fit every new scan automatically (these frames)")
         self.chk_auto.setChecked(bool(self.auto.get("on")))
@@ -135,11 +137,13 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
         gl.addWidget(self.spin_m, 1, 1)
         gl.addWidget(self.spin_p, 1, 2)
         gl.addWidget(self.btn_cur, 1, 3)
-        gl.addWidget(QtWidgets.QLabel("scans"), 2, 0)
-        gl.addWidget(self.ed_scans, 2, 1, 1, 3)
-        gl.addWidget(self.btn_fit, 3, 0, 1, 2)
-        gl.addWidget(self.btn_clear, 3, 2, 1, 2)
-        gl.addWidget(self.chk_auto, 4, 0, 1, 4)
+        gl.addWidget(QtWidgets.QLabel("sample"), 2, 0)
+        gl.addWidget(self.cmb_sample, 2, 1, 1, 3)
+        gl.addWidget(QtWidgets.QLabel("scans"), 3, 0)
+        gl.addWidget(self.ed_scans, 3, 1, 1, 3)
+        gl.addWidget(self.btn_fit, 4, 0, 1, 2)
+        gl.addWidget(self.btn_clear, 4, 2, 1, 2)
+        gl.addWidget(self.chk_auto, 5, 0, 1, 4)
         cl.addWidget(g)
 
         g = QtWidgets.QGroupBox("Plot")
@@ -274,6 +278,7 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
     # ------------------------------------------------------------------ settings / visibility
     def save_settings(self):
         s = self.win.settings
+        self.cmb_sample.save()
         s.setValue("fit_q0", self.spin_q0.value())
         s.setValue("fit_q1", self.spin_q1.value())
         s.setValue("fit_nend", self.spin_nend.value())
@@ -598,8 +603,8 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
         return len(new)
 
     def fit_scans_clicked(self):
-        # only the samples ticked in the scan list
-        keys = [k for k in scan_filter(self.ed_scans.text(), self.win.sources) if self.win.sample_shown(k)]
+        # only the chosen sample (scan numbers restart in every sample)
+        keys = [k for k in scan_filter(self.ed_scans.text(), self.win.sources) if self.cmb_sample.accepts(k)]
         if not self.ed_frames.text().strip():
             self.status.setText("Give the frames to fit (e.g. 15), or press '= current'")
             return
@@ -608,7 +613,7 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
         except ValueError as e:
             self.status.setText(str(e))
             return
-        self.status.setText(f"Fitting {n} new frame set(s) in {len(keys)} scan(s)…")
+        self.status.setText(f"Fitting {n} new frame set(s) in {len(keys)} scan(s) of {self.cmb_sample.describe()}…")
 
     def _auto_store(self):
         a = self.auto
@@ -634,6 +639,7 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
 
     def sources_changed(self, srcs: Dict, new_keys):
         self.complete_growing(srcs)
+        new_keys = {k for k in new_keys if self.cmb_sample.accepts(k)}   # only the chosen sample's new scans
         a = self.auto
         if new_keys and a.get("on") and a.get("frames"):
             try:

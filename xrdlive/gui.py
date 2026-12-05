@@ -238,6 +238,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.samples_off: set = set()          # samples not shown (new samples are shown)
         # trend series (both trend windows): one per position, positions shown, scans left out per sample
         self.series: dict = dict(split=False, pos_on={}, skip={}, skip_aborted=True)
+        self.sample_choices: list = []          # SampleChoice boxes of the fit windows (refreshed here)
         self._skip_cache: dict = {}
         self.current_key: Optional[str] = None
         self.scan: Optional[scanio.Scan] = None
@@ -921,6 +922,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tree.blockSignals(False)
         self._fill_samples()
         self._apply_structure()
+        self._refresh_sample_choices()
 
         new_keys = set(srcs) - old_keys
         shown_new = {k for k in new_keys if self.sample_shown(k)}
@@ -929,8 +931,9 @@ class MainWindow(QtWidgets.QMainWindow):
         elif new_keys:
             interlog.action("new scans", ", ".join(sorted(new_keys)))
         self.compare.sources_changed(srcs, set() if self._first_sources else shown_new)
-        self.fitwin.sources_changed(srcs, set() if self._first_sources else shown_new)
-        self.refine_panel.sources_changed(srcs, set() if self._first_sources else shown_new)
+        # the fit windows filter new scans by their own sample choice (open scan's / one / ticked samples)
+        self.fitwin.sources_changed(srcs, set() if self._first_sources else new_keys)
+        self.refine_panel.sources_changed(srcs, set() if self._first_sources else new_keys)
         if order:
             shown = [s for s in order if self.sample_shown(s.key)] or order
             newest = shown[0].key
@@ -949,6 +952,18 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def sample_shown(self, key: str) -> bool:
         return self.sample_of(key) not in self.samples_off
+
+    def sample_names(self):
+        """All samples with scans, newest first."""
+        last = {}
+        for k, s in self.sources.items():
+            n = self.sample_of(k)
+            last[n] = max(last.get(n, 0.0), s.mtime)
+        return sorted(last, key=lambda n: -last[n])
+
+    def _refresh_sample_choices(self):
+        for c in self.sample_choices:
+            c.refresh()
 
     def shown_samples(self):
         return sorted({self.sample_of(k) for k in self.sources} - self.samples_off)
@@ -1170,7 +1185,10 @@ class MainWindow(QtWidgets.QMainWindow):
     def open_scan(self, key):
         if key == self.current_key and self.scan is not None:
             return
+        old = self.sample_of(self.current_key) if self.current_key else None
         self.current_key = key
+        if self.sample_of(key) != old:
+            self._refresh_sample_choices()
         interlog.action("open scan", key)
         self.statusBar().showMessage(f"Loading {key} …")
         self.sigRequest.emit(key)

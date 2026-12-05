@@ -7,9 +7,11 @@ PROCESSED_SAMPLE_FOLDER: e.g. ../06_electrolyzer_Pt_and_Ir_120kV_PROCESSED_DATA 
 """
 import dataclasses
 import os
+import shutil
 import sys
 import tempfile
 import time
+import types
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -36,6 +38,41 @@ def wait(cond, timeout, app):
             return False
         time.sleep(0.02)
     return True
+
+
+def server_layout(w, big, tmp, check):
+    """The beamline layout …/RAW_DATA/<sample>/<dataset>/<dataset>.h5 next to …/PROCESSED_DATA/<sample>/…:
+    the master is found by replacing PROCESSED_DATA with RAW_DATA, and the PROCESSED copy's links resolve."""
+    d0 = (w.structure.get(big) or {}).get("datasets") or {}
+    raw = next(iter(d0.values()), "")
+    keys = [k for k in w.sources if w.sample_of(k) == big]
+    if not raw or not keys:
+        check(False, "server layout: no RAW master to test with")
+        return
+    ds = os.path.basename(os.path.dirname(raw))
+    root = os.path.join(tmp, "visitor", "ma7305", "id31", "20261201")
+    rdir = os.path.join(root, "RAW_DATA", big, ds)
+    pdir = os.path.join(root, "PROCESSED_DATA", big, ds)
+    os.makedirs(rdir)
+    os.makedirs(os.path.join(pdir, "export"))
+    try:
+        os.link(raw, os.path.join(rdir, ds + ".h5"))       # same volume: no 100 MB copy
+    except OSError:
+        shutil.copy(raw, os.path.join(rdir, ds + ".h5"))
+    proc_master = os.path.join(os.path.dirname(w.sources[keys[0]].path), "..", ds + ".h5")
+    if os.path.isfile(proc_master):
+        shutil.copy(proc_master, os.path.join(pdir, ds + ".h5"))
+    fake = {k: types.SimpleNamespace(path=os.path.join(pdir, "export", k + ".zip")) for k in keys}
+    st = smp.build_structure(fake)
+    d = st.get(big) or {}
+    found = next(iter((d.get("datasets") or {}).values()), "")
+    check(os.path.normcase(found) == os.path.normcase(os.path.join(rdir, ds + ".h5")),
+          f"server layout: master found in RAW_DATA ({os.path.relpath(found, root) if found else None})")
+    check([p["n"] for p in d.get("positions") or []] == [26, 24, 1, 1, 1], "server layout: same positions")
+    if os.path.isfile(os.path.join(pdir, ds + ".h5")):
+        info = smp.read_master(os.path.join(pdir, ds + ".h5"))
+        check(info and all(i["source"] == "motors" for i in info.values()),
+              "server layout: the PROCESSED copy's links to RAW_DATA resolve (motors read through it)")
 
 
 def main():
@@ -67,6 +104,7 @@ def main():
     check(d.get("source") == "motors", f"positions from motors ({d.get('source')})")
     check([p["n"] for p in pos] == [26, 24, 1, 1, 1] and [p["rare"] for p in pos] == [False, False, True, True, True],
           f"P1 26, P2 24 scans, three single scans: {[p['n'] for p in pos]}")
+    server_layout(w, big, tmp, check)
     no = {smp.parse_key(k)[2]: k for k in w.sources if w.sample_of(k) == big}
     p1 = [smp.parse_key(k)[2] for k in pos[0]["keys"]] if pos else []
     check(p1[:9] == [1, 3, 6, 8, 10, 12, 14, 16, 17], f"P1 starts 1, 3, 6, 8, … 16, 17: {p1[:9]}")
@@ -107,34 +145,57 @@ def main():
     w.set_samples_shown([big])
     hidden = [k for k, it in items.items() if it.isHidden()]
     check(all(w.sample_of(k) == small for k in hidden) and hidden, f"other sample hidden in the scan list ({len(hidden)} rows)")
-    # 'Fit these scans' only in the ticked sample (jobs captured, not run)
+    # 'Fit these scans' in the chosen sample (jobs captured, not run): scan numbers restart per sample
+    from xrdlive.seriesfilter import OPEN_SAMPLE, TICKED_SAMPLES
     rp = w.refine_panel
     queued = []
     rp.scan_job = lambda src, quiet=False: {"source": {"key": src.key}, "setup_id": "x"}
     rp.fitter.enqueue = lambda job, front=False: queued.append(job["source"]["key"]) or True
+    cs = rp.cmb_ssample
+    names = [cs.itemData(i) for i in range(cs.count())]
+    check(names[0] == OPEN_SAMPLE and names[-1] == TICKED_SAMPLES and {big, small} <= set(names),
+          f"sample choice: {[cs.itemText(i) for i in range(cs.count())]}")
     small_no = smp.parse_key(next(k for k in w.sources if w.sample_of(k) == small))[2]
+    cs.setCurrentIndex(cs.findData(big))
     rp.ed_sscans.setText(str(small_no))
     rp.fit_these_scans()
-    check(not queued and "No scan matches" in rp.lbl_scan.text(), f"scan {small_no} of the hidden sample not fitted: {rp.lbl_scan.text()!r}")
+    check(not queued and "No scan of" in rp.lbl_scan.text() and big in rp.lbl_scan.text(),
+          f"scan {small_no} of the other sample not fitted: {rp.lbl_scan.text()!r}")
     rp.ed_sscans.setText("1-3")
     rp.fit_these_scans()
-    check(sorted(smp.parse_key(k)[2] for k in queued) == [1, 2, 3] and all(w.sample_of(k) == big for k in queued),
-          f"'1-3' fits scans 1, 2, 3 of {big} only: {queued}")
+    check(sorted(smp.parse_key(k)[2] for k in queued) == [1, 2, 3] and all(w.sample_of(k) == big for k in queued)
+          and big in rp.lbl_scan.text(), f"'1-3' of {big}: {len(queued)} queued ({rp.lbl_scan.text()!r})")
+    # open scan's sample (default): follows the scan open in the main window
+    cs.setCurrentIndex(cs.findData(OPEN_SAMPLE))
+    w.open_scan(no[5])
+    check(wait(lambda: w.scan is not None and w.scan.key == no[5], 60, app), "scan 5 opened")
+    check(big in cs.itemText(0) and cs.accepts(no[1]) and not cs.accepts(other_key),
+          f"open scan's sample = {big}: {cs.itemText(0)!r}")
+    queued.clear()
+    rp.ed_sscans.setText("")
+    rp.fit_these_scans()
+    check(len(queued) == 53 and all(w.sample_of(k) == big for k in queued), f"empty filter: all {len(queued)} scans of {big}")
+    # peak fit window: its own sample choice
     fits = []
     w.fitwin.fit_scans = lambda frames, m, p, keys: fits.append(sorted(keys)) or len(keys)
     w.fitwin.ed_frames.setText("5")
     w.fitwin.ed_scans.setText("")
+    cf = w.fitwin.cmb_sample
+    cf.setCurrentIndex(cf.findData(small))
     w.fitwin.fit_scans_clicked()
-    check(fits and all(w.sample_of(k) == big for k in fits[0]) and len(fits[0]) == 53, "peak fit: all scans of the ticked sample only")
-    # new scans: only those of ticked samples reach the automatic fits
+    check(fits and [w.sample_of(k) for k in fits[-1]] == [small], f"peak fit, sample {small}: {len(fits[-1]) if fits else 0} scan")
+    cf.setCurrentIndex(cf.findData(TICKED_SAMPLES))
+    w.fitwin.fit_scans_clicked()
+    check(len(fits[-1]) == 53 and all(w.sample_of(k) == big for k in fits[-1]), "peak fit, ticked samples: the 53 scans of the ticked one")
+    # new scans: only those of the chosen sample reach the automatic fits
     got = []
-    rp.sources_changed = lambda srcs, new: got.append(set(new))
+    rp.fitter.sources_changed = lambda srcs, new, on, mk: got.append(set(new))
     base = next(iter(w.sources.values()))
     fake = dict(w.sources)
     for k in (f"{big}_0001_0999_p4_lima1", f"{small}_0001_0999_p4_lima1"):
         fake[k] = dataclasses.replace(base, key=k, mtime=1.0)
     w._sources_updated(fake)
-    check(got and got[-1] == {f"{big}_0001_0999_p4_lima1"}, f"new scans passed on: {got[-1] if got else None}")
+    check(got and got[-1] == {f"{big}_0001_0999_p4_lima1"}, f"new scans passed on (open scan's sample): {got[-1] if got else None}")
     # all samples again
     w.set_samples_shown([big, small])
     check(not any(w.tree.topLevelItem(i).isHidden() for i in range(w.tree.topLevelItemCount())), "all samples shown")
@@ -146,6 +207,7 @@ def main():
     check(settings.value("samples_off", "", str) == f'["{small}"]', "hidden samples remembered")
     check(not warnings, f"Qt threading warnings: {len(warnings)} {warnings[:2]}")
     w.close()
+    shutil.rmtree(tmp, ignore_errors=True)
     print("SAMPLES TEST", "FAILED: " + "; ".join(fails) if fails else "OK")
     sys.exit(1 if fails else 0)
 

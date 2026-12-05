@@ -293,9 +293,14 @@ separate window. It stays alive when closed, so automatic fits continue in the b
 `<sample>_<dataset>_<scan>_p…` (ESRF layout `PROCESSED_DATA/<sample>/<sample>_<dataset>/export/…`). Above
 the scan list, *Samples* has one checkable row per sample (newest first: "name (n scans, k positions)";
 the tooltip lists the positions and the master files); right-click: *Only this sample* / *All samples*.
-Scans of samples not ticked are hidden from the scan list, and are left out of *Fit these scans*
-(Refinement tab and peak fit: the scan filter applies to the ticked samples only), of automatic fits and
-automatic pins of new scans, and of *Auto-open newest scan*. New samples are ticked; the unticked ones
+Scans of samples not ticked are hidden from the scan list and left out of automatic pins of new scans
+and of *Auto-open newest scan*. *Fit these scans* (Refinement tab, peak fit window) has its own **sample**
+choice next to the scan field, because scan numbers restart in every sample: *open scan's sample*
+(default: the sample of the scan shown in the main window), one sample by name, or *all samples ticked in
+the scan list*; the scan filter (`1-20`, empty = all) applies to that choice only, and automatic fits of new
+scans take only that choice's new scans. The status line names the sample.
+Layout: at the beamline `…/RAW_DATA/<sample>/…` and `…/PROCESSED_DATA/<sample>/…` side by side (tested
+with the master in such a tree: found in RAW_DATA, and the PROCESSED copy's links resolve). New samples are ticked; the unticked ones
 are remembered (`samples_off`).
 The worker thread reads the Bliss master of each dataset (h5py, read-only, no file locking: it may be
 being written; re-read when its modification time changes): `RAW_DATA/<sample>/<dataset>/<dataset>.h5`,
@@ -387,6 +392,10 @@ also checks that the Gaussian FWHM² stays positive over the calibrated range.
    measured after it, the earliest, flagged "AFTER this pattern".
 3. None compatible: the built-in default (`xrdlive/default_instrument.json`: ID31, 80 keV, 725 mm,
    Soller + DT mask, from the MA7305 CeO₂), flagged with the reason it does not match.
+4. A **failed calibration** (Rwp > 0.35, or |zero shift| > 0.5° 2θ: not the standard's pattern, or the
+   refinement diverged) is never compatible: the note says "skipped n failed calibration(s): name (Rwp …)".
+   It can still be chosen by hand, flagged in red ("failed calibration (…)"); it is marked ✖ in the *Use*
+   list and in `profiles`, and a calibration job that produces one says so.
 The choice and the reason are always reported with a fit. Changes within an experiment are handled
 by adding a new calibration: it takes over for every later pattern with the same configuration.
 

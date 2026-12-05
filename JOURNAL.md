@@ -4,6 +4,34 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.22.0: failed calibrations never chosen; sample choice for "Fit these scans"
+
+**Requests.** (1) Guard against failed calibrations: `calibration/…_0142_p4_lima1_0000_CeO2.json` (Rwp 0.77,
+U 426, zero −7.3°) would have been chosen automatically for 80 keV scans. (2) On the server the layout is
+`…/RAW_DATA/<sample>` next to `…/PROCESSED_DATA/<sample>` (the laptop copy differs). (3) It was not
+visible how *Fit these scans* is limited to one sample.
+
+**Decisions.**
+- A calibration with Rwp > 0.35 (rietx's "immature" level) or |zero| > 0.5° 2θ is failed; `mismatch` lists
+  it as a reason, so the automatic rule never takes it and says it was skipped; by hand it is flagged red,
+  marked ✖ in the list and in `profiles`; a calibration job reports it. Not deleted: the user decides.
+- The server layout was already handled (`PROCESSED_DATA` → `RAW_DATA` in the path, tried first); now
+  tested on a copy of the real master in a `visitor/ma7305/id31/20261201/{RAW,PROCESSED}_DATA/<sample>/…`
+  tree: found in RAW_DATA, same positions, and the PROCESSED copy's own links resolve (read through it).
+- v0.20 limited *Fit these scans* silently to the samples ticked in the scan list. Now an explicit
+  **sample** box sits next to the scan field (Refinement and peak fit): *open scan's sample* (default),
+  a sample by name, or *all ticked samples*; scan numbers restart per sample, so "1-3" means scans 1–3 of
+  that sample. Automatic fits of new scans follow the same box (the open scan's sample follows a new
+  sample when *Auto-open newest scan* switches to it). The status line names the sample.
+
+**Tests.** test_core: failed calibration skipped (note names it), default when it is the only one,
+flagged by hand. samples_test: server layout (above); sample box lists open / both samples / ticked;
+"181" in sample 06 → nothing; "1-3" → 3 scans of 06; open scan's sample follows the scan; empty filter →
+its 53 scans; peak fit with sample 01electrolyzer → its 1 scan, ticked → 53; new scans of the other sample
+not fitted. All other tests OK.
+
+---
+
 ## 2026-12-05 — v0.21.1: Rietveld on sample 06 (120 keV); plot title names the method
 
 **Request.** Test the Rietveld refinement on 06_electrolyzer_Pt_and_Ir_120kV with the new 120 keV CeO₂

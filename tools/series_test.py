@@ -74,6 +74,7 @@ def main():
     fw.set_range(2.74, 2.87)
     fw.ed_frames.setText("30")
     fw.ed_scans.setText("")
+    fw.cmb_sample.setCurrentIndex(fw.cmb_sample.findData(big))
     fw.fit_scans_clicked()
     check(wait(lambda: sum(1 for p, s, r in fw._rows if p.q is not None) >= 53, 240, app),
           f"peak fits of the 53 scans: {sum(1 for p, s, r in fw._rows if p.q is not None)}")
@@ -126,6 +127,7 @@ def main():
     rp.ed_sframes.setText("20-40:10")
     rp.spin_workers.setValue(4)
     rp.ed_sscans.setText("1-3, 5-7")
+    rp.cmb_ssample.setCurrentIndex(rp.cmb_ssample.findData(big))
     t0 = time.time()
     rp.fit_these_scans()
     check(wait(lambda: not rp.fitter.busy() and not rp.fitter.queue, 900, app), f"6 scans fitted ({time.time() - t0:.0f} s)")

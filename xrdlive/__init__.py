@@ -1,2 +1,2 @@
 """Live viewer for azimuthally integrated XRD scans (pyFAI .xye frames, loose or zipped)."""
-__version__ = "0.21.1"
+__version__ = "0.22.0"

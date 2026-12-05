@@ -128,6 +128,8 @@ def main():
     fw.spin_m.setValue(2)
     fw.spin_p.setValue(2)
     fw.ed_scans.setText("")
+    from xrdlive.seriesfilter import TICKED_SAMPLES    # every sample in the folder (all ticked)
+    fw.cmb_sample.setCurrentIndex(fw.cmb_sample.findData(TICKED_SAMPLES))
     fw.fit_scans_clicked()
     nsc = len(w.sources)
     nsc = sum(s_.n_frames > f for s_ in w.sources.values())

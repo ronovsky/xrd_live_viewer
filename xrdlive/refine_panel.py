@@ -22,6 +22,7 @@ from . import interlog, refine, scanio
 from .compare import parse_frames, scan_filter
 from .fitview import FitView
 from .limitsdlg import LimitsDialog
+from .seriesfilter import SampleChoice
 from .scanfitview import ScanFitView
 from .trendwin import ScanFitter, TrendWindow
 from .widgets import Section, SectionStack
@@ -243,7 +244,10 @@ class RefinePanel(QtWidgets.QWidget):
         self.btn_fit_scan.setToolTip("Fit the frames of the open scan with the phases and options above "
                                      "(frames already fitted with the same setup are skipped)")
         self.ed_sscans = QtWidgets.QLineEdit()
-        self.ed_sscans.setPlaceholderText("scans, e.g. 101-120 (empty = all)")
+        self.ed_sscans.setPlaceholderText("scans, e.g. 1-20 (empty = all)")
+        self.ed_sscans.setToolTip("Scan numbers / ranges (or name parts) of the sample chosen on the left; "
+                                  "empty = all its scans")
+        self.cmb_ssample = SampleChoice(self.win, "ref_scan_sample")
         self.btn_fit_scans = QtWidgets.QPushButton("Fit these scans")
         self.chk_sauto = QtWidgets.QCheckBox("fit every new scan automatically")
         self.chk_sauto.setToolTip("Each new scan is fitted with the setup above; a scan still being measured is "
@@ -277,7 +281,8 @@ class RefinePanel(QtWidgets.QWidget):
         gl.addWidget(self.btn_fit_scan, 1, 0, 1, 2)
         gl.addWidget(self.btn_trends, 1, 2)
         gl.addWidget(self.btn_scanview, 1, 3)
-        gl.addWidget(self.ed_sscans, 2, 0, 1, 2)
+        gl.addWidget(self.cmb_ssample, 2, 0)
+        gl.addWidget(self.ed_sscans, 2, 1)
         gl.addWidget(self.btn_fit_scans, 2, 2, 1, 2)
         gl.addWidget(self.chk_sauto, 3, 0, 1, 3)
         gl.addWidget(self.btn_sstop, 3, 3)
@@ -408,6 +413,7 @@ class RefinePanel(QtWidgets.QWidget):
         s.setValue("ref_scan_p", self.spin_sp.value())
         s.setValue("ref_workers", self.spin_workers.value())
         s.setValue("ref_scan_filter", self.ed_sscans.text())
+        self.cmb_ssample.save()
         s.setValue("ref_scan_auto", self.chk_sauto.isChecked())
         s.setValue("ref_results_dir", self.ed_res.text())
         self.trends.save_settings()
@@ -583,9 +589,14 @@ class RefinePanel(QtWidgets.QWidget):
         self.cmb_prof.clear()
         self.cmb_prof.addItem("Automatic (match mask, wavelength, distance)", AUTO)
         for p in profs:
-            label = ("built-in default — " if p.is_default else "") + p.name
+            bad = refine.calibration_problem(p)
+            label = ("built-in default — " if p.is_default else "") + ("✖ " if bad else "") + p.name
             self.cmb_prof.addItem(label, p.path)
-            self.cmb_prof.setItemData(self.cmb_prof.count() - 1, p.describe(), Qt.ToolTipRole)
+            self.cmb_prof.setItemData(self.cmb_prof.count() - 1,
+                                      (f"{bad}: never chosen automatically\n" if bad else "") + p.describe(),
+                                      Qt.ToolTipRole)
+            if bad:
+                self.cmb_prof.setItemData(self.cmb_prof.count() - 1, QtGui.QColor("#c00"), Qt.ForegroundRole)
         idx = self.cmb_prof.findData(want)
         self.cmb_prof.setCurrentIndex(max(idx, 0))
         self.cmb_prof.blockSignals(False)
@@ -818,10 +829,11 @@ class RefinePanel(QtWidgets.QWidget):
                 self.lbl_scan.setText(f"{sc.key} is already queued with this setup.")
 
     def fit_these_scans(self):
-        """Scans matching the filter in the samples ticked in the scan list (not all samples)."""
-        keys = [k for k in scan_filter(self.ed_sscans.text(), self.win.sources) if self.win.sample_shown(k)]
+        """Scans matching the filter in the chosen sample (scan numbers restart in every sample)."""
+        keys = [k for k in scan_filter(self.ed_sscans.text(), self.win.sources) if self.cmb_ssample.accepts(k)]
         if not keys:
-            self.lbl_scan.setText("No scan matches in the ticked sample(s): " + ", ".join(self.win.shown_samples()))
+            self.lbl_scan.setText(f"No scan of {self.cmb_ssample.describe()} matches "
+                                  f"'{self.ed_sscans.text().strip() or 'all'}'.")
             return
         n = 0
         for k in sorted(keys, key=lambda k: self.win.sources[k].mtime):
@@ -830,7 +842,8 @@ class RefinePanel(QtWidgets.QWidget):
                 return
             n += self.fitter.enqueue(job)
         smps = sorted({self.win.sample_of(k) for k in keys})
-        self.lbl_scan.setText(f"{n} scan(s) queued ({', '.join(smps)}).")
+        self.lbl_scan.setText(f"{n} scan(s) of {', '.join(smps)} queued.")
+        interlog.action("fit these scans", self.ed_sscans.text().strip() or "all", ", ".join(smps), f"{n} queued")
 
     def refit_scans(self, keys):
         """Queue these scans again with the current phases, options, q range and frames (a new setup
@@ -856,6 +869,7 @@ class RefinePanel(QtWidgets.QWidget):
         return n
 
     def sources_changed(self, srcs, new_keys):
+        new_keys = {k for k in new_keys if self.cmb_ssample.accepts(k)}   # only the chosen sample's new scans
         self.fitter.sources_changed(srcs, new_keys, self.chk_sauto.isChecked() and self.engine is not None,
                                     lambda src: self.scan_job(src, quiet=True))
 
@@ -936,10 +950,13 @@ class RefinePanel(QtWidgets.QWidget):
         if res["kind"] == "calibrate":
             interlog.action("calibrated", res.get("profile_path", ""), res.get("status", ""),
                             f"Rwp {res.get('rwp', float('nan')):.4f}", res.get("notes", "") or "")
+            failed = res.get("rwp") is not None and res["rwp"] > refine.CAL_RWP_MAX
             self.lbl_job.setText(f"Calibrated: {res['status']}, Rwp {res['rwp']:.4f} ({dt:.1f} s)"
                                  + (f" — {res['notes']}" if res.get("notes") else "")
+                                 + (f"\n✖ FAILED (Rwp > {refine.CAL_RWP_MAX:g}): is this the standard's pattern? "
+                                    "It is never chosen automatically." if failed else "")
                                  + (f"\nplot: {res['plot']}" if res.get("plot") else ""))
-            self.lbl_job.setStyleSheet(BAD_STYLE if res.get("notes") else OK_STYLE)
+            self.lbl_job.setStyleSheet(BAD_STYLE if (res.get("notes") or failed) else OK_STYLE)
             d = os.path.dirname(res["profile_path"])
             if os.path.normcase(os.path.abspath(d)) != os.path.normcase(os.path.abspath(self.ed_dir.text().strip() or ".")):
                 self.extra_paths.append(res["profile_path"])
