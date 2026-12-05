@@ -1031,7 +1031,12 @@ class MainWindow(QtWidgets.QMainWindow):
             pos = d.get("positions") or []
             main = [p for p in pos if not p["rare"]]
             txt = f"{n}  ({len(by[n])} scans" + (f", {len(main)} positions" if pos else "") + ")"
+            errs = d.get("errors") or []
+            if errs and not pos:
+                txt += "  ⚠ no positions: " + errs[0].split(";")[0]
             it = QtWidgets.QListWidgetItem(txt)
+            if errs and not pos:
+                it.setForeground(QtGui.QColor("#c00"))
             it.setData(Qt.UserRole, n)
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Unchecked if n in self.samples_off else Qt.Checked)
@@ -1040,6 +1045,7 @@ class MainWindow(QtWidgets.QMainWindow):
             tip = [n, f"positions from: {src}"] + [f"{p['id']} · {p['n']} scans{' (rare)' if p['rare'] else ''} · "
                                                    f"{p['label']}" for p in pos]
             tip += [f"{ds}: {m or 'no master file'}" for ds, m in (d.get("datasets") or {}).items()]
+            tip += [f"⚠ {e}" for e in errs]
             it.setToolTip("\n".join(tip))
             lw.addItem(it)
         lw.blockSignals(False)

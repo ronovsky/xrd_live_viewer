@@ -299,6 +299,9 @@ choice next to the scan field, because scan numbers restart in every sample: *op
 (default: the sample of the scan shown in the main window), one sample by name, or *all samples ticked in
 the scan list*; the scan filter (`1-20`, empty = all) applies to that choice only, and automatic fits of new
 scans take only that choice's new scans. The status line names the sample.
+When a sample gets no positions, its row says why, in red ("⚠ no positions: …": no master file found —
+the tooltip lists every path tried —, h5py not installed, or the read error), not only in the status bar.
+`run_viewer.bat` installs packages missing from `requirements.txt` (e.g. h5py after a `git pull`).
 Layout: at the beamline `…/RAW_DATA/<sample>/…` and `…/PROCESSED_DATA/<sample>/…` side by side (tested
 with the master in such a tree: found in RAW_DATA, and the PROCESSED copy's links resolve). New samples are ticked; the unticked ones
 are remembered (`samples_off`).

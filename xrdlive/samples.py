@@ -271,6 +271,9 @@ def build_structure(sources: Dict[str, object], raw_dirs: Sequence[str] = (), mo
         smp["keys"] += keys
         path = find_master(dsdir, s, d, raw_dirs) if dsdir else None
         smp["datasets"][d] = path or ""
+        if dsdir and not path:
+            smp.setdefault("errors", []).append(
+                f"dataset {d}: no master file; looked for " + "; ".join(master_candidates(dsdir, s, d, raw_dirs)))
         scans = {}
         if path:
             try:
@@ -281,6 +284,9 @@ def build_structure(sources: Dict[str, object], raw_dirs: Sequence[str] = (), mo
                         cache.pop(old, None)
                     cache[ck] = read_master(path, motors)
                 scans = cache[ck]
+            except ImportError:
+                smp.setdefault("errors", []).append("h5py is not installed: run install.bat (or start with "
+                                                    "run_viewer.bat, which installs it)")
             except Exception as e:     # noqa: BLE001 - a master being written may be unreadable for a moment
                 smp.setdefault("errors", []).append(f"{os.path.basename(path)}: {type(e).__name__}: {e}")
         for k in keys:

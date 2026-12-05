@@ -4,6 +4,23 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.22.2: say why a sample has no positions; run_viewer installs missing packages
+
+**Report.** v0.22.1 did not assign positions on the user's PC.
+
+**Finding.** Reproduced with a Python without h5py: the master is found but cannot be read; positions
+stay empty and the only sign was an 8 s status-bar message. h5py came into requirements.txt in v0.20;
+`git pull` does not install it, and run_viewer.bat did not check.
+
+**Decisions.** run_viewer.bat checks the imports and runs `pip install -r requirements.txt` when one is
+missing. The samples list shows the reason in red on the sample's row ("⚠ no positions: h5py is not
+installed…", "no master file", or the read error) with every master path tried in the tooltip.
+
+**Tests.** test_core: no master → reason lists the RAW_DATA path tried; h5py missing → "h5py is not
+installed". samples_test: a sample without master shows "⚠ no positions". All other tests OK.
+
+---
+
 ## 2026-12-05 — v0.22.1: automatic scan fits use settings frozen when ticked
 
 **Request.** Fit one sample automatically while browsing / trying fits on another: changing the tab's

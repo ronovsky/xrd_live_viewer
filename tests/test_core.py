@@ -414,6 +414,30 @@ def test_sample_positions_grouping():
     assert [p["n"] for p in smp.group_positions(t)] == [4]
 
 
+def test_sample_structure_reports_why_no_positions():
+    import os
+    import tempfile
+    import types
+    from xrdlive import samples as smp
+    d = tempfile.mkdtemp()
+    ds = os.path.join(d, "PROCESSED_DATA", "s1", "s1_0001")
+    os.makedirs(os.path.join(ds, "export"))
+    src = {"s1_0001_0003_p4_lima1": types.SimpleNamespace(path=os.path.join(ds, "export", "s1_0001_0003_p4_lima1.zip"))}
+    st = smp.build_structure(src)["s1"]
+    assert not st["positions"] and "no master file; looked for" in st["errors"][0]
+    assert os.path.join("RAW_DATA", "s1", "s1_0001", "s1_0001.h5") in st["errors"][0]
+    open(os.path.join(ds, "s1_0001.h5"), "wb").close()     # found, but h5py missing
+    real = smp.read_master
+    def no_h5py(*a, **k):
+        raise ImportError("No module named 'h5py'")
+    smp.read_master = no_h5py
+    try:
+        st = smp.build_structure(src)["s1"]
+    finally:
+        smp.read_master = real
+    assert not st["positions"] and "h5py is not installed" in st["errors"][0]
+
+
 if __name__ == "__main__":
     n = 0
     for k, f in list(globals().items()):
