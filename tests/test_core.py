@@ -650,6 +650,32 @@ def test_ring_tracer_follows_q():
     assert np.max(np.abs(qq - 4.0)) < dq
 
 
+def test_sound_fixed_hz_per_q_and_lengths():
+    from xrdlive import sonify as so
+    from xrdlive.amorph import stick_curve
+    pt = {p.name: p for p in ph.load_phases(qmax=20)}["Pt"]
+    for q in (np.arange(0.5, 8, 0.005), np.arange(1.5, 20, 0.004)):      # different measured ranges
+        I = stick_curve(q, pt.q, pt.rel, 0.01) + 5
+        x = so.frame_sound(q, I, 3.0)
+        assert x.size == 3 * so.SR and abs(np.max(np.abs(x)) - so.PEAK) < 1e-3
+        assert abs(so.dominant_hz(x) - 100 * pt.q[np.argmax(pt.rel)]) < 1.0      # Pt 111 → 277 Hz, always
+    x2 = so.frame_sound(q, I, 1.0, hz_per_q=200)
+    assert abs(so.dominant_hz(x2) - 200 * pt.q[np.argmax(pt.rel)]) < 2.0
+    frames = np.vstack([I, 0.5 * I, 2 * I, I])
+    y = so.scan_sound(q, frames, fps=8)
+    assert abs(y.size - 4 * so.SR / 8) <= 4                               # one hop = round(SR / fps)
+    hop = so.SR // 8
+    seg = [np.sqrt(np.mean(y[i * hop + hop // 4:(i + 1) * hop - hop // 4] ** 2)) for i in range(4)]
+    assert seg[2] > seg[1]                                                 # louder frame, louder sound
+    flat = so.amplitude(q, np.full(q.size, 100.0))
+    assert np.max(flat) < 1e-6                                             # background removed: silence
+    d = tempfile.mkdtemp()
+    so.write_wav(os.path.join(d, "a.wav"), x2)
+    import wave
+    with wave.open(os.path.join(d, "a.wav")) as w:
+        assert w.getframerate() == so.SR and w.getnframes() == x2.size and w.getsampwidth() == 2
+
+
 if __name__ == "__main__":
     n = 0
     for k, f in list(globals().items()):

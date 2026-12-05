@@ -67,8 +67,9 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Sample positions | Read from the Bliss master file in RAW_DATA (found next to PROCESSED_DATA, or set *RAW data* in *Experiment folder*). Scans at the same position (same scanned motor and range, same h1\*, sa\*, n\*, fty, ftz, fzh) get the same *Pos.*: P1 has the most scans; alignment scans are grey. Hover a sample for its positions. |
 | Scan list columns | *No.* shows the scan number. Drag column edges to resize, drag headers to reorder, click a header to sort, right-click the header to hide/show columns or fit them. The layout is remembered |
 | Crystalline / amorphous along a scan | *Phase character…* (or A) on the open scan: the crystalline, nanocrystalline and amorphous shares of every frame against the scanned motor (a depth profile), the components found across the scan with their best phases, the current frame split by peak width. *Detector check* reads RAW frames through the master: Soller honeycomb, attenuation of the upper module rows, the ripple it leaves in 1D, hot / dead pixels (*Save mask + candidates…*), spottiness and texture of the rings. *Export CSV…* |
+| Hear the pattern | Tick *♪* next to *Play*: the scan is played as sound at the set fps (one frame: 3 s); each q has a fixed pitch (*Hz/Å⁻¹*, default 100: Pt 111 = 277 Hz), so a phase always sounds the same. *♪…*: hear this frame, include the background, save as WAV |
 | Mask / integration artefacts | In *Phase character…*, tab *Artefacts*: q ranges that are likely detector features (masked gaps, rings crossing module gaps or the detector edge, rings leaving the unshadowed rows, the Soller honeycomb ripple), shaded in the pattern and heatmap; run *Detector check* to confirm the 1D candidates and to count the ripple. Double-click a row to go there |
-| The 2D image of a frame | *Detector image (2D)…* (or D): the RAW frame of the frame you look at, with its own slider, *linked to the main window* or not, and *average −m / +p* of RAW frames; mask off / red overlay / hidden, or *Load mask…* another .edf and *compare header vs loaded mask* (red / blue / purple) or *use* it, log or linear, ÷ T after a detector check; *Cake (q × χ)* with q linked to the pattern; rings of the enabled phases, of the suspected artefacts and at the q under the mouse |
+| The 2D image of a frame | *Detector image (2D)…* (or D): the RAW frame of the frame you look at, with its own slider, *linked to the main window* or not, and *average −m / +p* of RAW frames; mask off / red overlay / hidden, or *Load mask…* another .edf and *compare header vs loaded mask* (red / blue / purple) or *use* it, log or linear, ÷ T after a detector check; *cake (q × χ) and, under it, the integrated pattern with the header mask and the loaded mask (and the 1D file), q linked to the pattern; rings of the enabled phases, of the suspected artefacts and at the q under the mouse |
 | Peak FWHM / amplitude vs scan | *Peak fit…* (or F) opens the analysis window. Set the q range (type it, drag the orange region, or *= view*), the number of end points averaged for the linear background, then tick *fit all pinned frames* and/or give frames (e.g. `15`, average −2/+3) and scans (`101-120`) and press *Fit these scans*. Tick *fit every new scan automatically* to keep it running. Amplitude, FWHM and centre are plotted against scan number with error bars; click a point to open that frame; *Export table…* |
 | Pins after a restart | The pinned frames are remembered. At the next start the viewer asks whether to load them again (*Load* / *Not now*); *Not now* keeps them for the right-click menu of the pin list |
 | Colour scale | drag the levels in the histogram to the right of the heatmap |
@@ -166,6 +167,10 @@ git pull
 
 ```powershell
 .venv\Scripts\python tools\detview_test.py "C:\path\to\PROCESSED_DATA\06_electrolyzer_Pt_and_Ir_120kV"
+```
+
+```powershell
+.venv\Scripts\python tools\sound_test.py "C:\path\to\scan.zip" "C:\path\to\one_frame.xye"
 ```
 
 ```powershell

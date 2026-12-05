@@ -27,6 +27,7 @@ from .refine_panel import RefinePanel
 from .fitwin import FitWindow
 from .amorphwin import AmorphWindow
 from .detview import DetectorWindow
+from . import sonify
 from .widgets import (SORT_ROLE, Section, SectionStack, SortTreeItem, adjustable_columns, fit_columns,
                       save_columns, thick_edges)
 
@@ -300,6 +301,28 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_play = QtWidgets.QPushButton("Play")
         self.btn_play.setCheckable(True)
         self.spin_fps = QtWidgets.QSpinBox(minimum=1, maximum=60, value=10, suffix=" fps")
+        # sound: the pattern as an amplitude spectrum, f = (Hz per Å⁻¹) · q (sonify.py)
+        self.chk_sound = QtWidgets.QCheckBox("♪")
+        self.chk_sound.setToolTip("Sound with Play: the diffractogram is played as a spectrum (each q at a fixed "
+                                  "frequency, f = Hz/Å⁻¹ × q, so a phase always sounds the same). A scan plays frame "
+                                  "after frame at the fps set here; a one-frame scan plays 3 s.")
+        self.spin_hz = QtWidgets.QSpinBox(minimum=20, maximum=1000, value=int(sonify.HZ_PER_Q), singleStep=10,
+                                          suffix=" Hz/Å⁻¹")
+        self.spin_hz.setToolTip("Frequency per Å⁻¹ (default 100: Pt 111 at q 2.77 → 277 Hz). Fixed for every "
+                                "scan, so a phase keeps its chord whatever q range was measured.")
+        self.btn_sound = QtWidgets.QToolButton(text="♪…")
+        self.btn_sound.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.btn_sound.setToolTip("Hear the shown frame for 3 s, sound options, save as WAV")
+        m_ = QtWidgets.QMenu(self.btn_sound)
+        self.act_hear = m_.addAction("Hear this frame (3 s)", self.hear_frame)
+        self.act_bg = m_.addAction("With background (not only the peaks)")
+        self.act_bg.setCheckable(True)
+        m_.addSeparator()
+        m_.addAction("Save this frame as WAV…", lambda: self.save_sound(scan=False))
+        m_.addAction("Save the scan as WAV…", lambda: self.save_sound(scan=True))
+        self.btn_sound.setMenu(m_)
+        self.player = sonify.Player(self)
+        self._sound_from = None      # frame the scan sound started at
         tip = ("Average the shown frame f with frames f−m … f+p (0 and 0 = single frame).\n"
                "Stays when you change frame or scan; 'Pin current frame' pins the averaged curve;\n"
                "'Fit frame' fits it. The heatmap shows the averaged frames as a band.")
@@ -312,7 +335,8 @@ class MainWindow(QtWidgets.QMainWindow):
         for w in (self.lbl_scan, self.lbl_mask, self.lbl_inst):
             bar.addWidget(w)
         bar.addStretch(1)
-        for w in (self.lbl_avg, self.spin_avg_m, self.spin_avg_p, self.btn_play, self.spin_fps):
+        for w in (self.lbl_avg, self.spin_avg_m, self.spin_avg_p, self.btn_play, self.spin_fps, self.chk_sound,
+                  self.spin_hz, self.btn_sound):
             bar.addWidget(w)
         vl.addLayout(bar)
         bar2 = QtWidgets.QHBoxLayout()
@@ -678,7 +702,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.play_timer = QTimer(self)
         self.play_timer.timeout.connect(self._play_tick)
         self.btn_play.toggled.connect(self._toggle_play)
-        self.spin_fps.valueChanged.connect(lambda v: self.play_timer.setInterval(int(1000 / v)))
+        self.spin_fps.valueChanged.connect(self._fps_changed)
+        self.chk_sound.toggled.connect(lambda on: (self.player.stop() if not on else
+                                                   (self._start_scan_sound(self.frame) if self.btn_play.isChecked()
+                                                    else None)))
         self.spin_avg_m.valueChanged.connect(lambda *_: self._show_frame())
         self.spin_avg_p.valueChanged.connect(lambda *_: self._show_frame())
         self.btn_browse.clicked.connect(self._browse)
@@ -765,6 +792,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chk_trace.setChecked(s.value("trace", False, bool))
         self.spin_bgwin.setValue(float(s.value("bgwin", 0.40)))
         self.chk_autoy.setChecked(s.value("autoy", True, bool))
+        self.chk_sound.setChecked(s.value("sound", False, bool))
+        self.spin_fps.setValue(int(s.value("fps", 10)))
+        self.spin_hz.setValue(int(s.value("sound_hz", int(sonify.HZ_PER_Q))))
+        self.act_bg.setChecked(s.value("sound_bg", False, bool))
         self.chk_log1d.setChecked(s.value("log1d", False, bool))
         self.chk_loghm.setChecked(s.value("loghm", True, bool))
         self.spin_minI.setValue(float(s.value("minI", 5.0)))
@@ -816,6 +847,10 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("trace", self.chk_trace.isChecked())
         s.setValue("bgwin", self.spin_bgwin.value())
         s.setValue("autoy", self.chk_autoy.isChecked())
+        s.setValue("sound", self.chk_sound.isChecked())
+        s.setValue("fps", self.spin_fps.value())
+        s.setValue("sound_hz", self.spin_hz.value())
+        s.setValue("sound_bg", self.act_bg.isChecked())
         s.setValue("log1d", self.chk_log1d.isChecked())
         s.setValue("loghm", self.chk_loghm.isChecked())
         s.setValue("minI", self.spin_minI.value())
@@ -859,6 +894,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def closeEvent(self, ev):
         self._save_settings()
+        self.player.stop()
         self.refine_panel.shutdown()
         QtCore.QMetaObject.invokeMethod(self.backend, "stop", Qt.BlockingQueuedConnection)
         self._wthread.quit()
@@ -1572,15 +1608,88 @@ class MainWindow(QtWidgets.QMainWindow):
     def _toggle_play(self, on):
         self.btn_play.setText("Pause" if on else "Play")
         if on:
+            if self.chk_sound.isChecked() and self.scan is not None and self.scan.n_frames == 1:
+                self.hear_frame()                         # one frame: 3 s of sound, then Play stops
+                QTimer.singleShot(3000, lambda: self.btn_play.setChecked(False))
+                return
             self.play_timer.start(int(1000 / self.spin_fps.value()))
+            if self.chk_sound.isChecked():
+                self._start_scan_sound(self.frame)
         else:
             self.play_timer.stop()
+            self.player.stop()
+            self._sound_from = None
 
     def _play_tick(self):
         if self.scan is None:
             return
         nf = self.scan.n_frames
-        self.set_frame((self.frame + 1) % nf)
+        nxt = (self.frame + 1) % nf
+        self.set_frame(nxt)
+        if nxt == 0 and self.chk_sound.isChecked() and self._sound_from is not None:
+            self._start_scan_sound(0)                     # looped: the sound starts again with the scan
+
+    # ------------------------------------------------------------------ sound
+    def _sound_frames(self, f0: int, f1: int):
+        """Rows f0 … f1 as shown (raw, gap-filled, with the −/+ averaging of the frame bar)."""
+        F = self._filled()
+        rows = []
+        for f in range(f0, f1 + 1):
+            lo, hi = self.avg_range(f)
+            rows.append(F[lo:hi + 1].mean(axis=0))
+        return np.array(rows)
+
+    def _sound_opts(self):
+        return dict(hz_per_q=float(self.spin_hz.value()), background=self.act_bg.isChecked())
+
+    def _play_sound(self, x, what):
+        ok = self.player.play(x)
+        msg = f"♪ {what}: {x.size / sonify.SR:.1f} s" if ok else f"♪ no sound: {self.player.error}"
+        self.statusBar().showMessage(msg, 5000)
+        interlog.action("sound", what, msg)
+        self._last_sound = x
+        return ok
+
+    def hear_frame(self):
+        if self.scan is None:
+            return None
+        row = self._sound_frames(self.frame, self.frame)[0]
+        x = sonify.frame_sound(self.scan.q, row, 3.0, **self._sound_opts())
+        self._play_sound(x, f"frame {self.frame} (3 s, peak {sonify.dominant_hz(x):.0f} Hz)")
+        return x
+
+    def _start_scan_sound(self, f0: int):
+        sc = self.scan
+        if sc is None:
+            return None
+        rows = self._sound_frames(f0, sc.n_frames - 1)
+        x = sonify.scan_sound(sc.q, rows, self.spin_fps.value(), **self._sound_opts())
+        self._sound_from = f0
+        self._play_sound(x, f"frames {f0}–{sc.n_frames - 1} at {self.spin_fps.value()} fps")
+        return x
+
+    def _fps_changed(self, v):
+        self.play_timer.setInterval(int(1000 / v))
+        if self.btn_play.isChecked() and self.chk_sound.isChecked() and self._sound_from is not None:
+            self._start_scan_sound(self.frame)
+
+    def save_sound(self, scan: bool, path: str = ""):
+        if self.scan is None:
+            return ""
+        if not path:
+            name = f"{self.scan.key}_{'scan' if scan else f'frame{self.frame}'}.wav"
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save sound", name, "WAV (*.wav)")
+            if not path:
+                return ""
+        if scan:
+            x = sonify.scan_sound(self.scan.q, self._sound_frames(0, self.scan.n_frames - 1), self.spin_fps.value(),
+                                  **self._sound_opts())
+        else:
+            x = sonify.frame_sound(self.scan.q, self._sound_frames(self.frame, self.frame)[0], 3.0, **self._sound_opts())
+        sonify.write_wav(path, x)
+        interlog.action("sound saved", path, f"{x.size / sonify.SR:.1f} s")
+        self.statusBar().showMessage(f"Saved {path}", 5000)
+        return path
 
     def _frame_line_moved(self):
         if not self._updating_line:

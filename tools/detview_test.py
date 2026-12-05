@@ -182,6 +182,15 @@ def main():
         check(np.all(dv.img.image[am_] < dv._levels[0]) and dv.active_mask() is am_ and "(in use)" in dv.lbl.text(),
               "use loaded mask: its pixels hidden")
         check(not np.array_equal(cake_h, dv.cake.image), "cake recomputed with the loaded mask")
+        ic_ = dv.int_curves
+        check({"header", "loaded", "file"} <= set(ic_), f"integrated under the cake: {sorted(ic_)}")
+        qh, Ih = ic_["header"]
+        _, If = ic_["file"]
+        sel = (qh > 1.5) & (qh < 10) & np.isfinite(Ih) & np.isfinite(If)
+        cc = np.corrcoef(np.log(Ih[sel]), np.log(If[sel]))[0, 1]
+        check(cc > 0.98, f"header-mask integration follows the 1D file (log correlation {cc:.3f})")
+        _, Ia = ic_["loaded"]
+        check(np.nanmax(np.abs(np.log(Ia[sel] / Ih[sel]))) > 0.01, "loaded mask gives another integrated pattern")
         dv.cmb_which.setCurrentIndex(0)
         dv.cmb_mask.setCurrentIndex(1)
         app.processEvents()
@@ -218,10 +227,7 @@ def main():
         dv.chk_T.setChecked(False)
         dv.cmb_mask.setCurrentIndex(1)
         app.processEvents()
-        for i, name in enumerate(("detector", "cake")):
-            dv.tabs.setCurrentIndex(i)
-            app.processEvents()
-            dv.grab().save(os.path.join(shots, f"detview_{name}.png"))
+        dv.grab().save(os.path.join(shots, "detview.png"))
         aw.tabs.setCurrentIndex(3)
         app.processEvents()
         aw.grab().save(os.path.join(shots, "amorph_artefacts.png"))

@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.29.0** (2026-12-05)
+Version covered: **0.30.0** (2026-12-06)
 
 ---
 
@@ -454,13 +454,18 @@ mean of the RAW frames f − m … f + p (clipped to the scan); a pixel flagged 
 last 12 frames read stay in memory (≈ 18 MB each), so stepping and overlapping windows reread little. The
 cake and ÷ T use the averaged image; the title says "mean of frames lo–hi (n)" and the hover shows the
 mean counts.
-*Detector* tab: the frame (flag values ≥ 2³¹ hidden) with **mask off**, **mask as red overlay** or **hide
+One window, side by side: left the detector image, right the cake and under it the integrated pattern
+(splitter between them). *Detector image:* the frame (flag values ≥ 2³¹ hidden) with **mask off**, **mask as red overlay** or **hide
 masked pixels**; log or linear; **÷ T** (enabled once the Phase character window has a detector check of
 this scan: removes the honeycomb and the upper rows' attenuation); a histogram / colour-level widget
 (levels from the 1–99.7 percentiles of the unmasked pixels when the scan, scale or ÷ T changes; *Auto
-levels*). *Cake (q × χ)* tab: mean of the solid-angle / polarisation corrected unmasked pixels in
-1500 q × 360 χ bins (÷ T too when ticked); *link cake q to the pattern* (default on) ties its q axis to the
-main pattern. Rings: **phase rings** of the reference phases enabled in the main window with I_rel ≥
+levels*). *Cake (q × χ):* mean of the solid-angle / polarisation corrected unmasked pixels in
+1500 q × 360 χ bins (÷ T too when ticked), with the mask chosen under *use*; *link cake q to the pattern*
+(default on) ties its q axis to the main pattern. *Integrated pattern* (under the cake, same q axis): the
+count-weighted mean over χ of the cake (= ring mean of the pixels) with the **header mask** (red) and,
+when one is loaded, the **loaded mask** (blue) — what the other mask would keep — plus the scan's 1D file
+for the same frames, scaled onto the header curve by the median ratio (grey dashed; other normalisation).
+Log or linear with the image; phase lines, artefact bands and the cursor line as in the cake. Rings: **phase rings** of the reference phases enabled in the main window with I_rel ≥
 max(their threshold B10, 15 %) (lines in the cake), **artefact rings** at the suspected artefacts of B21
 (bands in the cake), and a dashed ring (and cake line) at the q under the mouse in the main pattern, the
 detector image or the cake. Rings are traced on 720 rays from the beam centre (within a pixel of the
@@ -472,6 +477,20 @@ differs from the detector). *use* chooses which mask the red overlay, *hide mask
 unmasked with header-only pixels red, loaded-only blue and pixels in both purple, and their counts in the
 title; the hover names both masks' state. The loaded mask's path and the choice are remembered (reloaded
 when the window next shows a frame of the same size).
+
+**B23 — Sound** (frame bar: *♪*, *Hz/Å⁻¹*, *♪…* menu; `xrdlive/sonify.py`). The diffractogram is
+played as an amplitude spectrum: frequency f = k · q with a fixed k (*Hz/Å⁻¹*, default 100, 20–1000;
+Pt 111 → 277 Hz), so a phase keeps its chord whatever q range was measured (more range = more partials).
+Amplitude = √(I − SNIP background, 0.3 Å⁻¹ window), or √(I − min) with *With background*; 30 Hz–16 kHz;
+random phases (fixed per frame); 20 ms fades; peak −3 dBFS. The pattern is the shown one (raw, gap-filled,
+with the −/+ averaging of the frame bar). *♪* ticked + *Play*: a scan plays from the current frame to its
+end, one segment of 1 / fps s per frame (Hann-windowed segments of 2 / fps s overlap-added, one
+normalisation for the whole sound so louder frames sound louder), in step with the slider; when the
+playback wraps to frame 0 the sound starts again; *Pause* stops it; changing fps restarts it from the
+current frame. A one-frame scan plays 3 s and *Play* releases after 3 s. *♪… → Hear this frame* plays the
+current frame for 3 s; *Save this frame / the scan as WAV…* (44.1 kHz, 16-bit mono). Output through Qt
+Multimedia (PySide6); without an output device the status bar says so. ♪, Hz/Å⁻¹, With background and
+fps are remembered.
 
 **B12 — Persistence.** Folder, options, enabled phases, q range and window layout are
 stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
@@ -734,7 +753,7 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 
 | Check | Command |
 |---|---|
-| Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM, peak normalization, Gaussian peak fit B16, scan-number sort, width split / NMF / stick matching / classes / geometry / EDF / ring median / detector check / artefacts 1D and 2D B21, ring tracing B22) | `python tests/test_core.py` or `python -m pytest -q` |
+| Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM, peak normalization, Gaussian peak fit B16, scan-number sort, width split / NMF / stick matching / classes / geometry / EDF / ring median / detector check / artefacts 1D and 2D B21, ring tracing B22, sound pitch scale / lengths / loudness / WAV B23) | `python tests/test_core.py` or `python -m pytest -q` |
 | Calibration and Le Bail (R3, R5, R6), with rietx | `.venv\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame, Rietveld weight fractions (or the reason there are none) (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
 | Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans, slider on its own line, pins of the last session: prompt, Load, Not now) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
@@ -746,6 +765,7 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |
 | Trend series per position and left-out scans B20 (peak fit and Refinement trends: split, positions shown, typed and right-click leave-out, aborted scans, heatmap grid with columns filled per position, two samples) | `python tools/series_test.py <PROCESSED sample folder> <other scan.zip> <profile folder>` |
 | Per-phase min I B10 (lines, heatmap, stick strip, hkl labels, hover follow the phase's threshold; larger of global and per-phase; per phase; kept over Reload and a restart) | `python tools/phasemin_test.py <scan.zip>` |
-| Detector image B22 and artefacts B21 (RAW frame of the shown frame, mask from the header, ring contrast as in the 1D pattern, mask off / overlay / hidden, phase rings within a pixel, cake q linked to the pattern, cursor ring, slider dragged 10→24 ends on 24, own slider linked both ways, RAW averaging −2/+2 = mean of the 5 frames, unlinked own frame and averaging, relinked, second mask: wrong size refused, compare counts, loaded mask hides its pixels and changes the cake, ÷ T after a detector check, artefact rings and bands, Artefacts tab, masked gap at 6.51, double-click goes there) | `python tools/detview_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
+| Sound B23 (hear a frame 3 s, Play with ♪ over a scan at the fps, restart on wrap, Pause stops, Hz/Å⁻¹ doubles the pitch, WAV of frame and scan, remembered, one-frame scan plays 3 s and Play releases) | `python tools/sound_test.py <scan.zip> [one-frame .xye]` |
+| Detector image B22 and artefacts B21 (RAW frame of the shown frame, mask from the header, ring contrast as in the 1D pattern, mask off / overlay / hidden, phase rings within a pixel, cake q linked to the pattern, cursor ring, slider dragged 10→24 ends on 24, own slider linked both ways, RAW averaging −2/+2 = mean of the 5 frames, unlinked own frame and averaging, relinked, second mask: wrong size refused, compare counts, loaded mask hides its pixels and changes the cake, integrated header / loaded / file curves (header follows the file), ÷ T after a detector check, artefact rings and bands, Artefacts tab, masked gap at 6.51, double-click goes there) | `python tools/detview_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
 | Phase character B21 (Ti layers as sharp components, Pt catalyst layer nanocrystalline, Ti peak bases crystalline, ionomer halo amorphous, crystalline → amorphous depth profile on the motor axis, frame cursor, detector check: mask found, honeycomb, module-row attenuation, ripple, ring statistics on demand, spottier Ti frame, EDF round trip, CSV, results dropped on another scan) | `python tools/amorph_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
 | Samples and positions B19 (positions from the RAW master, shifted ranges merged, motor tooltips and line under the slider, Pos. / Command columns, samples list, hiding, per-sample *Fit these scans*, peak fit and new-scan hooks, remembered) | `python tools/samples_test.py <PROCESSED sample folder> <other scan.zip>` |

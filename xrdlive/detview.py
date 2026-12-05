@@ -5,8 +5,10 @@
 * Detector view: the frame with the mask off, as a red overlay, or hiding the masked pixels; log or
   linear; optionally divided by the transmission map T of the last detector check (Phase character
   window), which removes the Soller honeycomb and the attenuation of the upper module rows.
-* Cake view (q × χ) with its q axis linked to the main pattern: zooming the pattern zooms the cake, so a
-  feature in the 1D pattern can be followed to where it comes from around the ring.
+* Next to it the cake (q × χ) and under that the integrated pattern of the header mask and of a loaded
+  mask (and the scan's 1D file, scaled), q linked to the main pattern: zooming the pattern zooms both,
+  so a feature in 1D can be followed to where it comes from around the ring, and the effect of another
+  mask on the integrated pattern is seen directly.
 * Rings: the reference phases enabled in the main window (with their per-phase thresholds), the
   suspected artefacts of the Phase character window, and the q under the mouse in the main pattern.
 * Hover: pixel, counts, q, χ, d, masked or not, T.
@@ -191,7 +193,7 @@ class DetectorWindow(QtWidgets.QWidget):
         self.btn_next.clicked.connect(lambda: self.step(1))
 
         # ---------------------------------------------------------- views
-        self.tabs = QtWidgets.QTabWidget()
+        self.split = QtWidgets.QSplitter(Qt.Horizontal)
         self.gw = pg.GraphicsLayoutWidget()
         self.gw.setBackground("w")
         self.p_img = self.gw.addPlot()
@@ -211,7 +213,7 @@ class DetectorWindow(QtWidgets.QWidget):
         self.cursor_ring = pg.PlotDataItem(pen=pg.mkPen("w", width=1.5, style=Qt.DashLine), connect="finite")
         self.cursor_ring.setZValue(20)
         self.p_img.addItem(self.cursor_ring)
-        self.tabs.addTab(self.gw, "Detector")
+        self.split.addWidget(self.gw)
         self.gw_cake = pg.GraphicsLayoutWidget()
         self.gw_cake.setBackground("w")
         self.p_cake = self.gw_cake.addPlot()
@@ -226,20 +228,33 @@ class DetectorWindow(QtWidgets.QWidget):
         self.cake_cursor = pg.InfiniteLine(angle=90, pen=pg.mkPen("w", width=1.2, style=Qt.DashLine))
         self.cake_cursor.setZValue(20)
         self.p_cake.addItem(self.cake_cursor)
-        self.tabs.addTab(self.gw_cake, "Cake (q × χ)")
+        # integrated pattern under the cake: what each mask keeps (ring mean of the corrected pixels)
+        self.p_int = self.gw_cake.addPlot(row=1, col=0)
+        self.p_int.setLabel("bottom", "q (Å⁻¹)")
+        self.p_int.setLabel("left", "integrated")
+        self.p_int.addLegend(offset=(-5, 5))
+        self.p_int.showGrid(x=True, y=True, alpha=0.2)
+        self.p_int.setXLink(self.p_cake)
+        self.int_cursor = pg.InfiniteLine(angle=90, pen=pg.mkPen((90, 90, 90), width=1, style=Qt.DashLine))
+        self.p_int.addItem(self.int_cursor, ignoreBounds=True)
+        self.gw_cake.ci.layout.setRowStretchFactor(0, 3)
+        self.gw_cake.ci.layout.setRowStretchFactor(1, 2)
+        self.split.addWidget(self.gw_cake)
+        self.split.setStretchFactor(0, 1)
+        self.split.setStretchFactor(1, 1)
         self.lbl_hover = QtWidgets.QLabel(" ")
         self.lbl_hover.setStyleSheet("font-family: Consolas; color:#333")
 
         lay = QtWidgets.QVBoxLayout(self)
         lay.addLayout(top)
         lay.addLayout(bar)
-        lay.addWidget(self.tabs, 1)
+        lay.addWidget(self.split, 1)
         lay.addWidget(self.lbl_hover)
         geo = s.value("dv_geometry")
         if geo is not None:
             self.restoreGeometry(geo)
         else:
-            self.resize(1000, 900)
+            self.resize(1600, 900)
         self.p_img.scene().sigMouseMoved.connect(self._hover_img)
         self.p_cake.scene().sigMouseMoved.connect(self._hover_cake)
         win.pw.scene().sigMouseMoved.connect(self._hover_pattern)
@@ -411,7 +426,7 @@ class DetectorWindow(QtWidgets.QWidget):
                     ic = np.where(bad, np.nan, img.astype(np.float64) / g["corr"])
                 cake, cnt = B.cake(ic)
                 self.sig.done.emit(req, dict(img=img, mask=mask, flag=flag, mpath=mpath, geo=g, cake=cake,
-                                             edges=B.edges))
+                                             cake_n=cnt, edges=B.edges))
             except Exception as e:  # noqa: BLE001
                 self.sig.failed.emit(req, f"{type(e).__name__}: {e}\n{traceback.format_exc(limit=2)}")
         threading.Thread(target=job, daemon=True, name="xrdlive-detview").start()
@@ -496,15 +511,24 @@ class DetectorWindow(QtWidgets.QWidget):
             self.ov.setVisible(False)
             if mode == M_COMPARE:
                 cmp_txt = " · <span style='color:#a00'>load a mask to compare</span>"
-        # cake (with the mask in use; ÷ T if ticked)
-        cake = c["cake"]
+        # cakes of both masks (÷ T if ticked); the one in use is shown, both are integrated below
         alt_on = self.cmb_which.currentIndex() == 1 and have_alt
-        if (self.chk_T.isChecked() and T is not None) or alt_on:
-            g = c["geo"]
-            B = self._alt_binner(c) if alt_on else g["binners"][c["mpath"]]
+        g = c["geo"]
+        divT = self.chk_T.isChecked() and T is not None
+        if divT or have_alt:
+            base = c["img"].astype(np.float64)
+            base[c["flag"]] = np.nan
             with np.errstate(all="ignore"):
-                ic = img.astype(np.float64) / g["corr"]
-            cake, _ = B.cake(ic)
+                ic = (base / np.where(T > 0.02, T, np.nan) if divT else base) / g["corr"]
+        if divT:
+            cake_h, n_h = g["binners"][c["mpath"]].cake(ic)
+        else:
+            cake_h, n_h = c["cake"], c["cake_n"]
+        cake_a = n_a = None
+        if have_alt:
+            cake_a, n_a = self._alt_binner(c).cake(ic)
+        cake = cake_a if alt_on else cake_h
+        self._draw_integrated(c, cake_h, n_h, cake_a, n_a, log)
         with np.errstate(all="ignore"):
             cd = np.log10(np.clip(cake, 1e-3, None)) if log else cake
         cf = np.isfinite(cd)
@@ -520,6 +544,46 @@ class DetectorWindow(QtWidgets.QWidget):
         avg = f" · mean of frames {c['lo']}–{c['hi']} ({c['hi'] - c['lo'] + 1})" if c["hi"] > c["lo"] else ""
         self.lbl.setText(f"<b>{c['key']}</b> — frame {c['pos']} (point #{c['pt']}){avg} · mask: {nm}"
                          + (" · ÷ T" if self.chk_T.isChecked() and T is not None else "") + cmp_txt)
+
+    @staticmethod
+    def _ring(cake, n):
+        """Integrated pattern from a cake: count-weighted mean over χ (= ring mean of the pixels)."""
+        with np.errstate(all="ignore"):
+            num = np.nansum(np.where(n > 0, cake * n, 0.0), axis=0)
+            den = n.sum(axis=0)
+            return np.where(den > 0, num / den, np.nan)
+
+    def _draw_integrated(self, c, cake_h, n_h, cake_a, n_a, log):
+        p = self.p_int
+        for it in [i for i in p.listDataItems()]:
+            p.removeItem(it)
+        if p.legend is not None:
+            p.legend.clear()
+        e = c["edges"]
+        qc = 0.5 * (e[1:] + e[:-1])
+        Ih = self._ring(cake_h, n_h)
+        self.int_curves = {"header": (qc, Ih)}
+        p.setLogMode(False, log)
+        def y(v):
+            return np.where(v > 0, v, np.nan) if log else v
+        p.plot(qc, y(Ih), pen=pg.mkPen((220, 0, 0), width=1.3), name="header mask", connect="finite")
+        if cake_a is not None:
+            Ia = self._ring(cake_a, n_a)
+            self.int_curves["loaded"] = (qc, Ia)
+            p.plot(qc, y(Ia), pen=pg.mkPen((0, 90, 255), width=1.3), name="loaded mask", connect="finite")
+        # the scan's own 1D file for this frame range, scaled onto the header-mask curve (other normalisation)
+        sc = self.win.scan
+        if sc is not None and sc.key == c["key"] and c["hi"] < sc.n_frames:
+            with np.errstate(all="ignore"):
+                f1 = np.nanmean(sc.I[c["lo"]:c["hi"] + 1], axis=0)
+                fi = np.interp(qc, sc.q, f1, left=np.nan, right=np.nan)
+                rr = Ih / fi
+            ok = np.isfinite(rr) & (rr > 0)
+            if ok.sum() > 20:
+                k = float(np.nanmedian(rr[ok]))
+                self.int_curves["file"] = (qc, fi * k)
+                p.plot(qc, y(fi * k), pen=pg.mkPen((90, 90, 90), width=1, style=Qt.DashLine),
+                       name="1D file (scaled)", connect="finite")
 
     def active_mask(self):
         """The mask in use: the header's, or the loaded one (when chosen and loaded)."""
@@ -598,9 +662,10 @@ class DetectorWindow(QtWidgets.QWidget):
                     it.setZValue(10)
                     self.p_img.addItem(it)
                     self.ring_items.append((self.p_img, it))
-                    ln = pg.InfiniteLine(float(q0), angle=90, pen=pg.mkPen(col, width=1, style=Qt.DashLine))
-                    self.p_cake.addItem(ln)
-                    self.ring_items.append((self.p_cake, ln))
+                    for pl in (self.p_cake, self.p_int):
+                        ln = pg.InfiniteLine(float(q0), angle=90, pen=pg.mkPen(col, width=1, style=Qt.DashLine))
+                        pl.addItem(ln, ignoreBounds=True)
+                        self.ring_items.append((pl, ln))
         aw = getattr(self.win, "amorphwin", None)
         if self.chk_art.isChecked() and aw is not None and aw.res1 is not None and aw.sig1 and aw.sig1[0] == c["key"]:
             for a in aw._shown_artefacts():
@@ -614,10 +679,11 @@ class DetectorWindow(QtWidgets.QWidget):
                 it.setZValue(11)
                 self.p_img.addItem(it)
                 self.ring_items.append((self.p_img, it))
-                rg = pg.LinearRegionItem((a.q0, max(a.q1, a.q0 + 1e-3)), movable=False,
-                                         brush=pg.mkBrush(*rgb, 70 if a.used else 30), pen=pg.mkPen(None))
-                self.p_cake.addItem(rg)
-                self.ring_items.append((self.p_cake, rg))
+                for pl in (self.p_cake, self.p_int):
+                    rg = pg.LinearRegionItem((a.q0, max(a.q1, a.q0 + 1e-3)), movable=False,
+                                             brush=pg.mkBrush(*rgb, 70 if a.used else 30), pen=pg.mkPen(None))
+                    pl.addItem(rg, ignoreBounds=True)
+                    self.ring_items.append((pl, rg))
 
     def phases_changed(self):
         if self.isVisible():
@@ -635,6 +701,7 @@ class DetectorWindow(QtWidgets.QWidget):
         self.cursor_ring.setData(x, y)
         self.cake_cursor.setPos(float(q0))
         self.cake_cursor.setVisible(True)
+        self.int_cursor.setPos(float(q0))
 
     # ------------------------------------------------------------------ hover
     def _hover_pattern(self, pos):

@@ -4,6 +4,42 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-06 — v0.30.0: detector image + cake + integrated pattern in one view; sound for Play
+
+**Request.** (1) Put the detector image and the cake in one window and add, under the cake, the integrated
+diffractogram, or what the other mask would keep. (2) Later: edit and save the mask, with live changes.
+(3) Sound: the diffractogram as a spectrum; q fixed to Hz regardless of the measured range (Pt fcc always
+the same, only with more / fewer harmonics); one frame → 3 s; a scan → frame after frame at the fps.
+
+**(1)** Splitter: detector image | cake over integrated pattern (q linked with the cake and, if ticked, the
+main pattern). Integrated = count-weighted χ mean of the cake = ring mean of the corrected pixels, for
+the header mask and the loaded mask; the scan's 1D file (same frames) scaled onto it by the median ratio,
+as a check. Sample 06 scan 1 frame 24: log correlation header-mask integration vs file 0.984 (q 1.5–10).
+
+**(3) Sound decisions** (sonify.py): f = k·q, k fixed (default 100 Hz/Å⁻¹: q 0.5–14 → 50–1400 Hz, the
+range the ear follows best; changeable 20–1000); linear so the ratios — the phase's "chord" — never
+change. Background (SNIP 0.3 Å⁻¹) removed by default, else the smooth background and halos are a loud
+rumble; √I against the dynamic range; band 30 Hz–16 kHz; random phases fixed per frame (peaks of width
+Δq become k·Δq-wide bands: slightly shimmering tones); 20 ms fades, −3 dBFS. Scan = overlap-added
+Hann segments, one normalisation (loudness follows intensity), started from the current frame, restarted
+on wrap and on fps change. Qt Multimedia (already in PySide6) instead of a new package. fps is now
+remembered (it sets the sound tempo; it was not before). Synthetic Pt: strongest line 277.3 Hz for any q
+range (100 × q(111) = 277.4); Ti frame of scan 1: 282 Hz (101 at 2.82). Synthesis 0.05 s (3 s frame),
+0.13 s (61-frame scan).
+
+**(2) Mask editing — open, for a next step.** Planned in the detector window: brush / rectangle / polygon
+add and erase on the mask (pixel or module-gap aware), threshold tools (hot / zero pixels, the 2D check's
+candidates), undo, and the integrated pattern under the cake recomputed live (binner rebuilt only for the
+changed pixels' bins), then *Save mask as…* EDF.
+
+**Tests.** test_core 39 OK (new: sound pitch scale for two q ranges, Hz/Å⁻¹ ×2, scan length and loudness,
+background silence, WAV). sound_test (new, playback recorded, no noise): all OK incl. one-frame scan
+(0165 .xye) plays 3 s and Play releases. detview_test: integrated curves added. Full suite in `.venv` OK (all 16).
+Sound not listened to by me; the WAVs of scan 1 (frame 2 Ti, frame 45 membrane, the scan at 10 fps) and of
+synthetic Pt are in `MA7305/amorph_proto/`.
+
+---
+
 ## 2026-12-05 — v0.29.0: detector image: load another mask (.edf) for comparison
 
 **Request.** Load a different mask in .edf format on the detector image for comparison.
