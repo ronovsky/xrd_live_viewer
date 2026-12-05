@@ -1649,7 +1649,8 @@ def main(argv=None):
         for lev, txt in out.checks:
             print(f"  [{lev}] {txt}")
         if a.plot:
-            _plot(out, f"{sc.key} frame {a.frame}: Le Bail {a.phases}", a.plot)
+            meth = "Rietveld" if out.method == "rietveld" else "Le Bail"
+            _plot(out, f"{sc.key} frame {a.frame}: {meth} {a.phases}", a.plot)
             print("plot:", a.plot)
 
 

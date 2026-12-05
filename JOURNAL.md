@@ -4,6 +4,35 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.21.1: Rietveld on sample 06 (120 keV); plot title names the method
+
+**Request.** Test the Rietveld refinement on 06_electrolyzer_Pt_and_Ir_120kV with the new 120 keV CeO₂
+calibration (calibration/CeO2_120keV_integrated, profile `04_electrolyzer_Pt_GDE_0001_0142_p4_lima1_q_0000_CeO2`).
+
+**Calibration.** The 120 keV profile matches sample 06 (λ 0.10332 Å, mask 20261201_mask_no_Soller_MM,
+distance 0.7305 m; Rwp 0.080) and is chosen automatically. The same folder also holds
+`04_electrolyzer_Pt_GDE_0001_0142_p4_lima1_0000_CeO2.json` (λ 0.155 Å = 80 keV, Rwp 0.77, U = 426, zero
+−7.3°): a calibration on a pattern that is not CeO₂, or a failed one. It would be chosen automatically for
+80 keV scans with that mask and distance measured after 2026-12-04 18:50: it should be removed or not
+used (reported to the user; not deleted here).
+
+**Results, scan 3 frame 30, q 2–9, median 5** (CLI, `--profiles ../calibration`):
+- Pt + Ir + α-Ti, Le Bail: Rwp 0.057, Pt a 3.900, Ir pushed to +2 % (3.916): both phases on the same fcc
+  peaks. Rietveld: Rwp 0.045, Pt at +2 % and 2 nm (a broad hump), Ir 3.912 takes the fcc peaks; weight
+  fractions (Pt 17, Ir 26, Ti 57 %) meaningless.
+- Pt + α-Ti with Pt's a allowed 3.83–3.93 (limits, R18): Le Bail Rwp 0.050, Pt a 3.9275 ± 0.0057, 4.8 nm;
+  Rietveld Rwp 0.048, Pt a 3.9228, 3.1 nm, Ti a 2.9503 / c 4.6965, wt Pt 40 %, Ti 60 % (of the modelled
+  crystalline phases; Ti is spotty, see below). No flags. At this frame Ir is not seen as a separate
+  crystalline fcc phase; one fcc phase at the Pt cell explains the peaks better.
+- Remaining: a single-grain spot at q 2.68 (α-Ti 002, coarse PTL grains: median 9 halves its effect,
+  Rwp 0.042), and two unexplained peaks at q 2.09 / 2.14 Å⁻¹ (d 3.00 / 2.93 Å, ~4 % of the strongest)
+  not explained by Pt, Ir, α-Ti.
+- The CLI plot title said "Le Bail" for Rietveld fits: it now names the method.
+
+**Tests.** All tests OK (refine.py change is in the CLI only).
+
+---
+
 ## 2026-12-05 — v0.21.0: trends and heatmaps per sample position; leave out scans
 
 **Request.** Peak fit and Le Bail / Rietveld trends should reflect alternating positions: with scans
