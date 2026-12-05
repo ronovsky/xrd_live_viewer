@@ -1104,6 +1104,11 @@ def assess(out: FitOutput) -> List[Tuple[str, str]]:
                            for n_, (v, e) in out.fractions.items())
             c.append(("info", f"Weight fractions {fr}: of the modelled crystalline phases only (amorphous and "
                               "unmodelled phases not counted); texture and microabsorption bias them."))
+        else:
+            zero = [n_ for n_, d in out.phases.items() if not (d.get("scale") or [0])[0]]
+            c.append(("warn", "No weight fractions: " + (
+                f"the scale of {', '.join(zero)} went to 0 (phase not in this frame, or its structure / cell does "
+                "not fit the peaks)" if zero else "rietx returned no quantitative phase analysis")))
     c = [x for x in c if not x[1].startswith("Model choice")] + [x for x in c if x[1].startswith("Model choice")]
     return c
 

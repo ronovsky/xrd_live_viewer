@@ -50,6 +50,7 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Background drift | keep *Auto-fit Y* on; for frame-to-frame comparison use *Background: SNIP* and/or *Normalize* |
 | Follow one peak | *Normalize: ÷ peak height (or area) in q range*, drag the blue region onto the peak (or zoom to it and press *= view*). Every frame and pin then has that peak at 1, unaffected by Ti. Tick *Peak trace next to heatmap* to see its height (area) against frame |
 | Phase info | lines carry hkl labels (toggle *hkl labels*; zoom in to see more); hovering shows phase, hkl, d and I_rel |
+| Fewer lines for one phase | The box next to each phase under *Reference phases*: e.g. 30 % hides that phase's reflections weaker than 0.3 of its strongest one, in the pattern, the stick strip and the heatmap (the global *min I* still applies to all) |
 | Line / label style | *line width* and *hkl size* (+ *bold*) under *Reference phases* |
 | Interaction log | everything you do (clicks, settings, pan/zoom, frames shown, fits, scans, errors; not mouse hover) goes to `logs/<session>/` as `actions`, `view`, `frames`, `fits` text files; *Log my interaction* (Experiment folder) or `--no-log` to switch off, *Open log folder*, `--log-dir D` to put them elsewhere |
 | Side panel | click a section header (*Display*, *Compare frames*, …) to collapse it; drag the handle between sections to change their heights (the pin list grows with its section); same in the *Refinement* tab; remembered |
@@ -151,6 +152,10 @@ git pull
 
 ```powershell
 .venv\Scripts\python tools\samples_test.py "C:\path\to\PROCESSED_DATA\sample" "C:\path\to\other_scan.zip"
+```
+
+```powershell
+.venv\Scripts\python tools\phasemin_test.py "C:\path\to\scan.zip"
 ```
 
 ```powershell

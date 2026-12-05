@@ -3,7 +3,7 @@
     python tools/refine_gui_test.py SCAN.zip CEO2.xye [frame] [screenshot.png]
 
 Runs the viewer off-screen with temporary settings and a temporary profile folder. Needs the
-rietx engine (this Python with rietx, or the repository's .venv-refine).
+rietx engine (the repository's .venv, which has rietx since v0.23).
 """
 import json
 import os
@@ -15,6 +15,7 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import numpy as np  # noqa: E402
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 from PySide6.QtCore import Qt  # noqa: E402
 
@@ -134,16 +135,43 @@ def main():
           and all(d.get("size_nm") is None and d.get("strain_pct") is None for d in f_.get("phases", {}).values()),
           f"options used: {f_.get('background_note')}, {f_.get('choice')}")
     check(not rp.opt["biso"].isEnabled() and not rp.opt["texture"].isEnabled(), "B / texture off for Le Bail")
-    # Rietveld: intensities from the structures → weight fractions
+    # Rietveld: intensities from the structures → weight fractions. Pt and Ir are not in every frame
+    # (0181 frame 80 has none: their scales go to 0 and there are no fractions, which must be said)
     rp.set_options(dict(method="rietveld", size="fix", strain="fix", texture="sh4"))
     check(rp.opt["texture"].isEnabled() and "Rietveld" in rp.btn_fit.text(), "Rietveld chosen: B / texture on")
     rp.fit_frame()
     check(wait(lambda: rp.proc is None, 300, app), "Rietveld fit finished")
     f_ = rp.fit or {}
     wf = f_.get("fractions") or {}
-    check(f_.get("method") == "rietveld" and set(wf) == {"Pt", "Ir"} and abs(sum(v[0] for v in wf.values()) - 1) < 1e-6,
-          "weight fractions: " + ", ".join(f"{n} {100 * v[0]:.1f} %" for n, v in wf.items()))
-    check(all(d.get("texture") for d in f_.get("phases", {}).values()), "texture refined per phase")
+    zero = [n for n, d in (f_.get("phases") or {}).items() if not (d.get("scale") or [0])[0]]
+    if zero:
+        check(not wf and any(c[1].startswith("No weight fractions") for c in f_.get("checks") or []),
+              f"phases with zero scale ({', '.join(zero)}): no weight fractions, and the checks say why")
+        # a frame with a strong phase: α-Ti where the scan has the most sharp intensity
+        sc = w.scan
+        tf = int(np.argmax(np.nanmax(sc.I[:, (sc.q > 2.75) & (sc.q < 2.85)], axis=1)))
+        for n, c in rp.fit_checks.items():
+            c.setChecked(n in ("α-Ti", "Pt"))
+        w.set_frame(tf)
+        app.processEvents()
+        rp.fit_frame()
+        check(wait(lambda: rp.proc is None, 300, app), f"Rietveld fit of frame {tf} (α-Ti, Pt) finished")
+        f_ = rp.fit or {}
+        wf = f_.get("fractions") or {}
+        want = {n for n, d in (f_.get("phases") or {}).items() if (d.get("scale") or [0])[0]}
+        check(f_.get("method") == "rietveld" and "α-Ti" in wf and set(wf) == want
+              and abs(sum(v[0] for v in wf.values()) - 1) < 1e-6,
+              "weight fractions: " + ", ".join(f"{n} {100 * v[0]:.1f} %" for n, v in wf.items()))
+        tex_ok = all(d.get("texture") for d in f_.get("phases", {}).values())
+        for n, c in rp.fit_checks.items():        # back to Pt, Ir on the first frame for the rest
+            c.setChecked(n in ("Pt", "Ir"))
+        w.set_frame(frame)
+        app.processEvents()
+    else:
+        check(f_.get("method") == "rietveld" and set(wf) == {"Pt", "Ir"} and abs(sum(v[0] for v in wf.values()) - 1) < 1e-6,
+              "weight fractions: " + ", ".join(f"{n} {100 * v[0]:.1f} %" for n, v in wf.items()))
+        tex_ok = all(d.get("texture") for d in f_.get("phases", {}).values())
+    check(tex_ok, "texture refined per phase")
     check("wt %" in rp.txt_fit.toPlainText() and "Rietveld" in rp.fitview.txt.toPlainText()
           and "Rietveld" in fv.windowTitle(), "Rietveld shown in the result and the Fit view")
     # limits set by hand: Pt's cell fixed at a typed value, Ir's size fitted within 30–40 nm

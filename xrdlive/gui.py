@@ -235,6 +235,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.phases_path = phases_path or ph.DEFAULT_PATH
         self.phases = []
         self.phase_checks = {}
+        self.phase_min: Dict[str, float] = {}   # per-phase minimum relative intensity of the lines (%)
+        self.phase_min_spins = {}
         self.sources: Dict[str, scanio.ScanSource] = {}
         self.structure: Dict[str, dict] = {}   # sample -> datasets, positions (samples.build_structure)
         self.samples_off: set = set()          # samples not shown (new samples are shown)
@@ -759,6 +761,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._phase_state = json.loads(s.value("phases_on", "{}", str))
         except Exception:
             self._phase_state = {}
+        try:
+            self.phase_min = {str(k): float(v) for k, v in json.loads(s.value("phases_minI", "{}", str)).items()}
+        except Exception:
+            self.phase_min = {}
         xr = s.value("xrange", None)
         try:
             x0, x1 = float(xr[0]), float(xr[1])
@@ -803,6 +809,7 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("avg_m", self.spin_avg_m.value())
         s.setValue("avg_p", self.spin_avg_p.value())
         s.setValue("phases_on", json.dumps({n: c.isChecked() for n, c in self.phase_checks.items()}))
+        s.setValue("phases_minI", json.dumps({n: v for n, v in self.phase_min.items() if v > 0}))
         s.setValue("xrange", list(self.vb1.viewRange()[0]))
         s.setValue("geometry", self.saveGeometry())
         s.setValue("winstate", self.saveState())
@@ -1678,16 +1685,38 @@ class MainWindow(QtWidgets.QMainWindow):
             if w is not None:
                 w.deleteLater()
         self.phase_checks = {}
+        self.phase_min_spins = {}
         for i, p in enumerate(self.phases):
             cb = QtWidgets.QCheckBox(p.name)
             cb.setChecked(state.get(p.name, p.enabled))
             cb.setStyleSheet(f"QCheckBox {{ color: {p.color}; font-weight: 600; }}")
             cb.setToolTip(p.description)
             cb.toggled.connect(lambda *_: self._draw_phases())
-            self.phase_layout.addWidget(cb, i // 2, i % 2)
+            sp = QtWidgets.QDoubleSpinBox(minimum=0, maximum=100, decimals=0, singleStep=5, suffix=" %")
+            sp.setSpecialValueText("all")
+            sp.setKeyboardTracking(False)
+            sp.setValue(self.phase_min.get(p.name, 0.0))
+            sp.setFixedWidth(64)
+            sp.setToolTip(f"{p.name}: hide the reflections weaker than this share of its strongest one (30 % = 0.3), "
+                          "in the pattern, the stick strip and the heatmap, with their hkl labels. 'all' = only the "
+                          "global min I applies; otherwise the larger of the two.")
+            sp.valueChanged.connect(lambda v, n=p.name: self._phase_min_changed(n, v))
+            self.phase_layout.addWidget(cb, i // 2, 2 * (i % 2))
+            self.phase_layout.addWidget(sp, i // 2, 2 * (i % 2) + 1)
             self.phase_checks[p.name] = cb
+            self.phase_min_spins[p.name] = sp
         self.refine_panel.set_phases(self.phases)
         self._draw_phases()
+
+    def _phase_min_changed(self, name: str, v: float):
+        self.phase_min[name] = float(v)
+        interlog.action("phase min I", name, f"{v:.0f} %")
+        self._draw_phases()
+
+    def phase_threshold(self, name: str) -> float:
+        """Relative intensity (%) below which a phase's reflections get no line: the larger of the global
+        min I and the phase's own setting."""
+        return max(self.spin_minI.value(), self.phase_min.get(name, 0.0))
 
     def _enabled_phases(self):
         return [p for p in self.phases if self.phase_checks.get(p.name) and self.phase_checks[p.name].isChecked()]
@@ -1709,7 +1738,9 @@ class MainWindow(QtWidgets.QMainWindow):
             q, rel = p.q, p.rel
             if len(q) == 0:
                 continue
-            strong = rel >= minI
+            pmin = self.phase_min.get(p.name, 0.0)
+            thr = max(minI, pmin)
+            strong = rel >= thr
             # main pattern: dashed full-height lines (y updated with the view)
             c = QtGui.QColor(col)
             c.setAlpha(170)
@@ -1719,7 +1750,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.p1.addItem(it, ignoreBounds=True)
             self.phase_items.append((self.p1, it))
             # stick strip: one row per phase, height ∝ intensity
-            keep = rel >= min(minI, 1.0)
+            keep = rel >= max(min(minI, 1.0), pmin)
             st = pg.PlotDataItem(*pairs(q[keep], row, row + STICK_H * rel[keep] / 100.0), connect="pairs",
                                  pen=pg.mkPen(col, width=max(2.0, lw + 0.5)))
             self.p2.addItem(st)
@@ -1728,7 +1759,7 @@ class MainWindow(QtWidgets.QMainWindow):
             # hkl labels
             if self.chk_hkl.isChecked():
                 for r in p.reflections:
-                    if r.rel < minI:
+                    if r.rel < thr:
                         continue
                     t1 = pg.TextItem(r.hkl, color=col, angle=90, anchor=(1, 0.5))
                     t1.setFont(font)
@@ -1746,7 +1777,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if self.chk_hmlines.isChecked():
                 c2 = QtGui.QColor(col)
                 c2.setAlpha(200)
-                hstrong = rel >= max(minI, HEATMAP_MIN_I)
+                hstrong = rel >= max(thr, HEATMAP_MIN_I)
                 hm = pg.PlotDataItem(*pairs(q[hstrong], -0.5, nf - 0.5), connect="pairs",
                                      pen=pg.mkPen(c2, width=lw, style=Qt.DashLine))
                 hm.setZValue(5)
@@ -1813,7 +1844,8 @@ class MainWindow(QtWidgets.QMainWindow):
         for p in self._enabled_phases():
             for r in p.reflections:
                 d = abs(r.q - qv)
-                if d < tol and r.rel >= min(self.spin_minI.value(), 1.0) and (best is None or d < best[0]):
+                if (d < tol and r.rel >= max(min(self.spin_minI.value(), 1.0), self.phase_min.get(p.name, 0.0))
+                        and (best is None or d < best[0])):
                     best = (d, p, r)
         return best
 

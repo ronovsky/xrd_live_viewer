@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.25.0** (2026-12-05)
+Version covered: **0.26.0** (2026-12-05)
 
 ---
 
@@ -124,6 +124,10 @@ adjustable in the histogram widget; levels are kept while a live scan grows.
 (default 5 %), (b) one row per phase in the stick strip under the pattern, with stick
 height ∝ I_rel, and (c) dashed lines in the heatmap for I_rel ≥ max(*min I*, 15 %).
 Hovering shows q, d, I and the nearest reflection (phase, hkl, d, I_rel).
+*Per-phase min I:* a box next to each phase toggle (0–100 %, "all" = 0, remembered per phase name). A
+phase's lines use the larger of the global *min I* and its own value: in the pattern (lines and hkl labels),
+the stick strip (sticks and labels; otherwise sticks ≥ min(*min I*, 1 %) are drawn), the heatmap
+(≥ max(that, 15 %)) and the hover's nearest reflection. Kept over *Reload*.
 With *hkl labels* on (default), every reflection with I_rel ≥ *min I* is labelled with its hkl, in the
 phase colour: vertically at the top of the pattern and above each stick in the strip. Only labels inside
 the visible q window are shown. Overlapping labels are hidden, the stronger reflection winning (pattern:
@@ -502,7 +506,8 @@ with the background at the range end, which then dived).
 texture per phase (order 4 or 6, at least the lowest the Laue class allows) in a last "structure"
 stage. rietx's reflection margin is kept (tail intensities are fixed by the structure). Reported in
 addition: weight fractions with esd (Hill & Howard, Z·M·V; of the modelled crystalline phases only),
-B per atom, texture coefficients. Checks add: B < 0 or > 5 Å² (unphysical); the weight-fraction caveat.
+B per atom, texture coefficients. Checks add: B < 0 or > 5 Å² (unphysical); the weight-fraction caveat;
+no weight fractions when every modelled phase's scale went to 0 (names them: not in the frame, or structure / cell wrong).
 
 **R5a — Quality checks** (`checks`, from the IrOx analysis contract and journal). A fit is judged by
 looking at it first; statistics are reported, never used alone. Levels ✔ ok / ⚠ warn / ✖ bad / ℹ info:
@@ -676,7 +681,7 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 |---|---|
 | Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM, peak normalization, Gaussian peak fit B16, scan-number sort, width split / NMF / stick matching / classes / geometry / EDF / ring median / detector check B21) | `python tests/test_core.py` or `python -m pytest -q` |
 | Calibration and Le Bail (R3, R5, R6), with rietx | `.venv\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
-| Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
+| Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame, Rietveld weight fractions (or the reason there are none) (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
 | Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans, slider on its own line, pins of the last session: prompt, Load, Not now) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
 | Scan list columns B3 (No. column, resize/move/hide/sort, kept over polls and restarts) and peak fit B16 (range typed and dragged, current-frame overlay in raw / displayed modes, pins, frames of all scans with a window, end-point count, automatic fit of a new scan, plots with error bars vs scan number, go-to, table sorting, export, settings) | `python tools/fit_test.py <folder with ≥ 2 scans> [q0 q1 scan-no]` |
 | Side panel sections B17 (default heights, fits a short dock, handles move, collapse, pin list grows, Refinement tab sections, remembered), thick region edges and reference-line width / hkl label size B10 | `python tools/layout_test.py <scan.zip or folder> [screenshot.png]` |
@@ -685,5 +690,6 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |
 | Trend series per position and left-out scans B20 (peak fit and Refinement trends: split, positions shown, typed and right-click leave-out, aborted scans, heatmap grid with columns filled per position, two samples) | `python tools/series_test.py <PROCESSED sample folder> <other scan.zip> <profile folder>` |
+| Per-phase min I B10 (lines, heatmap, stick strip, hkl labels, hover follow the phase's threshold; larger of global and per-phase; per phase; kept over Reload and a restart) | `python tools/phasemin_test.py <scan.zip>` |
 | Phase character B21 (Ti layers as sharp components, Pt catalyst layer nanocrystalline, Ti peak bases crystalline, ionomer halo amorphous, crystalline → amorphous depth profile on the motor axis, frame cursor, detector check: mask found, honeycomb, module-row attenuation, ripple, ring statistics on demand, spottier Ti frame, EDF round trip, CSV, results dropped on another scan) | `python tools/amorph_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
 | Samples and positions B19 (positions from the RAW master, shifted ranges merged, motor tooltips and line under the slider, Pos. / Command columns, samples list, hiding, per-sample *Fit these scans*, peak fit and new-scan hooks, remembered) | `python tools/samples_test.py <PROCESSED sample folder> <other scan.zip>` |

@@ -4,6 +4,39 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.26.0: per-phase minimum intensity of the reference lines; refine_gui_test failure explained
+
+**Request.** (1) Why were the tests run with `.venv-refine` (discontinued in v0.23)? (2) Look into the
+refine_gui_test failure. (3) Per phase, hide all reflections weaker than a set share x of the strongest
+(e.g. 0.3), in the pattern and in the heatmap.
+
+**`.venv-refine`.** v0.23 made `.venv` the one environment, but this laptop's `.venv` had never been
+re-installed since: it had no rietx and no scipy, while the old `.venv-refine` still had them, so the
+v0.25 tool tests used it. Fixed by installing requirements.txt into `.venv` (rietx 1.13.0, gemmi, scipy,
+matplotlib, hdf5plugin); all tests below ran in `.venv`. `.venv-refine` is no longer used here and can be
+deleted (install.bat says so; the code's fallback to it stays for installs not yet redone).
+
+**refine_gui_test "weight fractions".** Not a code regression: v0.15.0 code (worktree) gives the same
+result. The Rietveld step fitted Pt + Ir on scan 0181 frame 80, which has no Pt or Ir peaks (background
+with the Soller ripple; Ti layers are at frames 20–50): with intensities fixed by the structure both
+scales go to 0 ("phase not seen"), so rietx has nothing for a weight fraction. Le Bail only "found" them
+because free intensities fit noise (cells at the ±2 % bound, size at the 2 nm floor, flagged). The pass in
+v0.15 was a tiny non-zero scale. Changes: the checks now say "No weight fractions: the scale of Pt, Ir went
+to 0 (phase not in this frame, or its structure / cell does not fit the peaks)"; the test accepts that on
+such a frame, checks the message, and then fits α-Ti + Pt on the scan's strongest Ti frame (46): Pt 1.4 %,
+α-Ti 98.6 %, sum 1.
+
+**Per-phase min I (B10).** A box next to every phase toggle (0–100 %, "all" = off). The phase's lines use
+the larger of the global *min I* and its own value in the pattern, the stick strip (also hides the weak
+sticks there), the heatmap (≥ 15 % still), hkl labels and the hover. Remembered per phase name
+(`phases_minI`), kept over *Reload*. In % like the global *min I*; the tooltip says 30 % = 0.3.
+
+**Tests (all in `.venv`).** test_core 35 OK; phasemin_test (new) ALL OK; refine_gui_test (0181 frame 80
++ 00_ceria_with_Soller_DT CeO₂) OK; amorph, smoke, live, compare, fit, layout (phase grid now 4 columns),
+yrange, log, scanfit, samples, series OK. Not checked on a real screen (offscreen only).
+
+---
+
 ## 2026-12-05 — v0.25.0: phase character window (crystalline / nanocrystalline / amorphous) and 2D detector check
 
 **Request.** A module to identify amorphous and crystalline phases in a scan: a qualitative flag and
