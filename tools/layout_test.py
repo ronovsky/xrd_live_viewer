@@ -174,6 +174,11 @@ def main():
     settle(app)
     lines = [it for p, it in w.phase_items if p is w.p1 and not hasattr(it, "textItem")]
     check(all(abs(it.opts["pen"].widthF() - 4.0) < 1e-6 for it in lines), "line width set to 4 px")
+    heat = [it for p, it in w.phase_items if p is w.p3]
+    marks = [w.frame_line.pen, w.trace_line.pen] + [ln.pen for ln in w.avg_band.lines]
+    check((not w.chk_hmlines.isChecked() or heat) and all(abs(it.opts["pen"].widthF() - 4.0) < 1e-6 for it in heat)
+          and all(abs(pn.widthF() - 4.0) < 1e-6 for pn in marks),
+          f"heatmap lines, frame line and −/+ band edges as wide as the pattern lines ({len(heat)} heatmap sets)")
     check(all(t.textItem.font().pointSize() == 14 and t.textItem.font().bold() for t, *_ in w.labels1 + w.labels2),
           "hkl labels 14 pt bold (pattern and stick strip)")
     vis = [t for t, *_ in w.labels1 if t.isVisible()]

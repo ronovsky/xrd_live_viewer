@@ -4,6 +4,21 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.18.1: heatmap lines as thick as the pattern lines
+
+**Request.** In the viewer heatmap, lines should be as thick as in the diffractogram, including the
+current-frame line and the −/+ averaging lines.
+
+**Decision.** One width for all of them: the *line width* setting (default 2 px) now also sets the
+heatmap's reference lines (were 1 px), its current-frame line (was 1.5 px), the edges of the averaging
+band (were 1 px) and the peak trace's frame line (was 1.2 px). The hover highlight of the frame line is
+1.5 px wider.
+
+**Tests.** layout_test: at 4 px the heatmap reference lines, frame line, trace line and both band edges
+are 4 px. All other tests OK.
+
+---
+
 ## 2026-12-05 — v0.18.0: browse the fits of whole scans frame by frame
 
 **Request.** The Fit view of whole-scan fits should work like the main viewer: a slider to move between

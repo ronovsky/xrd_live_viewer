@@ -1356,13 +1356,24 @@ class MainWindow(QtWidgets.QMainWindow):
                 c2.setAlpha(200)
                 hstrong = rel >= max(minI, HEATMAP_MIN_I)
                 hm = pg.PlotDataItem(*pairs(q[hstrong], -0.5, nf - 0.5), connect="pairs",
-                                     pen=pg.mkPen(c2, width=1, style=Qt.DashLine))
+                                     pen=pg.mkPen(c2, width=lw, style=Qt.DashLine))
                 hm.setZValue(5)
                 self.p3.addItem(hm, ignoreBounds=True)
                 self.phase_items.append((self.p3, hm))
         self.p2.getAxis("left").setTicks([ticks, []])
         self.p2.setYRange(0, max(1, len(on)), padding=0.02)
+        self._apply_line_width(lw)
         self._layout_labels()
+
+    def _apply_line_width(self, lw: float):
+        """Frame markers drawn as thick as the reference lines (heatmap: current frame and the
+        edges of the −/+ averaging band; peak trace: current frame)."""
+        red = (255, 40, 40)
+        self.frame_line.setPen(pg.mkPen(red, width=lw))
+        self.frame_line.setHoverPen(pg.mkPen((255, 120, 0), width=lw + 1.5))
+        for ln in self.avg_band.lines:
+            ln.setPen(pg.mkPen(red + (170,), width=lw))
+        self.trace_line.setPen(pg.mkPen(red, width=lw))
 
     def _layout_labels(self):
         """Show only hkl labels inside the q window that do not overlap (strongest win)."""

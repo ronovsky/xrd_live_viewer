@@ -128,7 +128,8 @@ the visible q window are shown. Overlapping labels are hidden, the stronger refl
 across all phases, ≥ max(12 px, 1.45 × label size) apart; strip: per phase row, by text width), so
 zooming in reveals more. When reflections of one phase coincide (e.g. cubic 333/511), the label is the
 representative index. *line width* (default 2 px, 0.5–8) sets the width of the dashed lines in the
-pattern (strip sticks: max(2, width + 0.5) px; heatmap lines stay 1 px); *hkl size* (default 9 pt,
+pattern, the reference lines in the heatmap, the heatmap's current-frame line and the edges of its −/+
+averaging band, and the frame line of the peak trace (strip sticks: max(2, width + 0.5) px); *hkl size* (default 9 pt,
 5–24) and *bold* set the label font in the pattern and the strip. All three are remembered.
 Default phases: Pt, Ir, IrO₂ (rutile) on; CeO₂ (the calibrant, a = 5.411651 Å), IrO₂ hollandite, α-Ti, β-Ti, TiO₂ rutile, TiO₂ anatase,
 δ-TiH₂, graphite-2H, diamond, turbostratic C, and the polymers Kapton (PI), PEEK, PTFE, Nafion (PFSA),
