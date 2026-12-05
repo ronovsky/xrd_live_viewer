@@ -364,6 +364,45 @@ def test_weak_phase_plan():
     assert refine.weak_plan({0: rec(0, 100.0, 2.0), 1: rec(1, 1.0, 1.0)}, 0.25) == {}
 
 
+def test_sample_structure_from_names_and_titles():
+    import os
+    from xrdlive import samples as smp
+    assert smp.parse_key("06_electrolyzer_Pt_and_Ir_120kV_0001_0042_p4_lima1") == ("06_electrolyzer_Pt_and_Ir_120kV", "0001", 42)
+    assert smp.parse_key("04_electrolyzer_Pt_GDE_0001_0142_p4_lima1_q") == ("04_electrolyzer_Pt_GDE", "0001", 142)
+    assert smp.parse_key("01electrolyzer_0001_0181_p4_lima1") == ("01electrolyzer", "0001", 181)
+    t = smp.parse_title("ascan h1tz -3.5780 -3.2780 60 5")
+    assert t["cmd"] == "ascan" and t["motors"] == {"h1tz": (-3.578, -3.278)} and t["intervals"] == 60 and t["count_time"] == 5
+    t = smp.parse_title("a2scan h1tx 0 1 h1ty 2 3 10 0.5")
+    assert t["motors"] == {"h1tx": (0.0, 1.0), "h1ty": (2.0, 3.0)} and t["count_time"] == 0.5
+    assert smp.parse_title("ct 10")["motors"] == {} and smp.parse_title("dscan sax -1 1 20 1")["relative"]
+    d = os.path.join("E", "PROCESSED_DATA", "s1", "s1_0001")
+    c = smp.master_candidates(d, "s1", "0001")
+    assert c[0] == os.path.join("E", "RAW_DATA", "s1", "s1_0001", "s1_0001.h5") and c[-1] == os.path.join(d, "s1_0001.h5")
+    d = os.path.join("E", "s1_PROCESSED_DATA", "s1_0001")
+    c = smp.master_candidates(d, "s1", "0001", ["R"])
+    assert os.path.join("E", "s1_RAW_DATA", "s1_0001", "s1_0001.h5") in c and os.path.join("E", "s1", "s1_0001", "s1_0001.h5") in c
+    assert os.path.join("R", "s1", "s1_0001", "s1_0001.h5") in c
+    assert smp.dataset_dir(os.path.join("E", "s1_0001", "export", "x.zip")) == os.path.join("E", "s1_0001")
+
+
+def test_sample_positions_grouping():
+    from xrdlive import samples as smp
+    def info(n, z0, x, **kw):
+        return dict(scan=n, scanned={"h1tz": (z0, z0 + 0.3)}, fixed=dict(dict(h1tx=x, h1ty=-7.9), **kw))
+    inf = {f"k{n}": info(n, -3.578 if n % 2 else -3.44, 6.68 if n % 2 else 6.61) for n in range(1, 13)}
+    inf["k3"]["fixed"]["h1tx"] += 0.003              # within the tolerance
+    inf["k20"] = info(20, -3.44, -6.61)              # the other side: one scan
+    inf["k21"] = dict(scan=21, scanned={"h1tz": (-6.4, -0.4)}, fixed=dict(h1tx=6.68, h1ty=-7.9))
+    inf["k22"] = info(22, -3.578, 6.68, h1ty=-7.0)   # h1ty differs
+    pos = smp.group_positions(inf)
+    assert [p["n"] for p in pos] == [6, 6, 1, 1, 1] and [p["rare"] for p in pos] == [False, False, True, True, True]
+    assert pos[0]["id"] == "P1" and "k3" in pos[0]["keys"] and pos[0]["keys"][0] == "k1"
+    assert "h1tz -3.578→-3.278" in pos[0]["label"] and "h1tx 6.68" in pos[0]["label"] and "h1ty" in pos[0]["label"]
+    # no motors at all (title only, same command): one position
+    t = {f"t{n}": dict(scan=n, scanned={"h1tz": (-3.5, -3.2)}, fixed={}) for n in range(4)}
+    assert [p["n"] for p in smp.group_positions(t)] == [4]
+
+
 if __name__ == "__main__":
     n = 0
     for k, f in list(globals().items()):

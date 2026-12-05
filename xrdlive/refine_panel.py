@@ -818,14 +818,19 @@ class RefinePanel(QtWidgets.QWidget):
                 self.lbl_scan.setText(f"{sc.key} is already queued with this setup.")
 
     def fit_these_scans(self):
-        keys = scan_filter(self.ed_sscans.text(), self.win.sources)
+        """Scans matching the filter in the samples ticked in the scan list (not all samples)."""
+        keys = [k for k in scan_filter(self.ed_sscans.text(), self.win.sources) if self.win.sample_shown(k)]
+        if not keys:
+            self.lbl_scan.setText("No scan matches in the ticked sample(s): " + ", ".join(self.win.shown_samples()))
+            return
         n = 0
         for k in sorted(keys, key=lambda k: self.win.sources[k].mtime):
             job = self.scan_job(self.win.sources[k])
             if job is None:
                 return
             n += self.fitter.enqueue(job)
-        self.lbl_scan.setText(f"{n} scan(s) queued.")
+        smps = sorted({self.win.sample_of(k) for k in keys})
+        self.lbl_scan.setText(f"{n} scan(s) queued ({', '.join(smps)}).")
 
     def refit_scans(self, keys):
         """Queue these scans again with the current phases, options, q range and frames (a new setup

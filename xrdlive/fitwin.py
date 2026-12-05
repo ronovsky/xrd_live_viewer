@@ -583,7 +583,8 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
         return len(new)
 
     def fit_scans_clicked(self):
-        keys = scan_filter(self.ed_scans.text(), self.win.sources)
+        # only the samples ticked in the scan list
+        keys = [k for k in scan_filter(self.ed_scans.text(), self.win.sources) if self.win.sample_shown(k)]
         if not self.ed_frames.text().strip():
             self.status.setText("Give the frames to fit (e.g. 15), or press '= current'")
             return

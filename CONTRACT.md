@@ -41,8 +41,9 @@ notifications) is used on purpose: it also works on SMB/NFS shares.
 next to its extracted folder), the copy with more frames wins; on a tie the loose
 folder wins because it can still grow.
 
-**B3 — Scan list.** Columns: scan name, scan number (*No.*, the number in the name), frame count,
-modification time, source type, mask. Newest first by default. Clicking opens a scan. Columns are
+**B3 — Scan list.** Columns: scan name, scan number (*No.*, the number in the name), *Pos.* (sample
+position, B19), frame count, modification time, source type, mask, *Sample*, *Command* (the Bliss scan
+command, "(user_abort)" etc. when the scan did not end with SUCCESS). Newest first by default. Clicking opens a scan. Columns are
 user-adjustable: drag an edge to resize, drag a header to move the column, click a header to sort
 (*No.*, *Frames* and *Modified* sort numerically/by time), right-click the header to hide or show
 columns, *Fit columns to contents* or *Reset columns*. Widths, order, hidden columns and the sort are
@@ -287,6 +288,29 @@ separate window. It stays alive when closed, so automatic fits continue in the b
   fits are collected also while it is closed.
 * **Saved.** Range, end points, options, frames/window/filter, the automatic rule, window geometry and
   column layout. The fitted results themselves are not kept between sessions.
+
+**B19 — Samples and sample positions.** Every scan belongs to a sample, from its name
+`<sample>_<dataset>_<scan>_p…` (ESRF layout `PROCESSED_DATA/<sample>/<sample>_<dataset>/export/…`). Above
+the scan list, *Samples* has one checkable row per sample (newest first: "name (n scans, k positions)";
+the tooltip lists the positions and the master files); right-click: *Only this sample* / *All samples*.
+Scans of samples not ticked are hidden from the scan list, and are left out of *Fit these scans*
+(Refinement tab and peak fit: the scan filter applies to the ticked samples only), of automatic fits and
+automatic pins of new scans, and of *Auto-open newest scan*. New samples are ticked; the unticked ones
+are remembered (`samples_off`).
+The worker thread reads the Bliss master of each dataset (h5py, read-only, no file locking: it may be
+being written; re-read when its modification time changes): `RAW_DATA/<sample>/<dataset>/<dataset>.h5`,
+found by replacing `PROCESSED_DATA` with `RAW_DATA` in the path, or for a sample folder
+`<sample>_PROCESSED_DATA` the folder `<sample>_RAW_DATA` or `<sample>` next to it, or in the *RAW data*
+folders set by hand (`raw_dirs`), else the PROCESSED copy (whose links resolve at the beamline). Per scan:
+title, start, end reason; from `instrument/positioners` the scanned motor(s) (arrays; range = requested
+range from the title for absolute scans, from the first value for relative ones) and the fixed motors
+matching *Motors* (default `h1*, sa*, n*, fty, ftz, fzh`). Without motor values the scan command gives the
+scanned motor and range. A **position** is a set of scans with the same scanned motors, ranges within
+±0.005 and common fixed motors within ±0.005 (mm / deg); positions are numbered P1, P2, … by number of
+scans (ties: first scan), positions with < 3 scans are *rare* (alignment, aborted; grey in the list). The
+label names the scanned motor and range and only the fixed motors that differ between positions. Example
+(06_electrolyzer_Pt_and_Ir_120kV): P1 26 scans (1, 3, 6, 8, …, 16, 17, …), P2 24 (5, 7, …), and three
+single scans (2 at the other side, 4 aborted, 54 a wide alignment scan).
 
 **B12 — Persistence.** Folder, options, enabled phases, q range and window layout are
 stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
@@ -549,3 +573,4 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 | Interaction log B18 (all four streams, no hover, session folder, earlier sessions gzipped, end line, cost per line, switching off / on in the GUI) | `python tools/log_test.py <scan.zip>` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |
+| Samples and positions B19 (positions from the RAW master, Pos. / Command columns, samples list, hiding, per-sample *Fit these scans*, peak fit and new-scan hooks, remembered) | `python tools/samples_test.py <PROCESSED sample folder> <other scan.zip>` |

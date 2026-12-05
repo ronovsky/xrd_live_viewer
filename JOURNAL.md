@@ -4,6 +4,44 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.20.0: samples and sample positions; fits per sample
+
+**Request.** The data should reflect the structure of the experiment: choose the sample(s) to look at;
+find the measurement positions automatically from the motors (h1*, sa*, n*, fty, ftz, fzh) in the
+master .h5 and sort the scans to them, the frequent positions first (alignment scans are few). "Fit
+scans" in the Refinement tab fitted the given scan numbers in every sample.
+
+**Findings.** The `<dataset>.h5` in PROCESSED_DATA holds only titles, times and end reasons; its
+`instrument` group is an external link to `../../../RAW_DATA/<sample>/<dataset>/<dataset>.h5`, which
+did not resolve on the analysis PC. The RAW master (here renamed: `06_…_PROCESSED_DATA` next to the RAW
+sample folder `06_…`) has `N.1/instrument/positioners`: a number per fixed motor, an array for the
+scanned one. Sample 06: positions alternate (P1 at h1tx 6.68 / nai −0.29, P2 at h1tx 6.61 / nai −0.58,
+different z ranges), but not strictly every second scan (16 and 17 are both P1, 29 is missing), and
+scan 2 was at h1tx −6.61 (sampx −9.09) like the aborted scan 4: a separate position. So grouping by
+motors, not by a period. sampx / sampy follow h1tx / h1ty; keeping them costs nothing.
+
+**Decisions.**
+- Sample, dataset and scan come from the name (works for loose zips too); the master is looked for
+  next to PROCESSED_DATA (replace `PROCESSED_DATA` → `RAW_DATA`; `<sample>_PROCESSED_DATA` → `<sample>_RAW_DATA`
+  or `<sample>`), in RAW folders set by hand, then the PROCESSED copy (links work at the beamline).
+- Read in the backend thread with h5py (`locking=False`: Bliss writes the file during the experiment),
+  cached by modification time (sample 06: 0.4 s per read). h5py added to requirements.txt.
+- Position = same scanned motors and requested range (from the title: an aborted scan keeps its
+  requested range) and the same fixed motors, ±0.005 mm / deg; greedy grouping in scan order. Sorted by
+  number of scans; < 3 scans = rare. Count time is not part of a position (scan 5 is P2 at 1 s).
+- Samples list: new samples ticked (nothing hidden unexpectedly), unticked ones remembered. Unticked
+  samples are hidden from the scan list and left out of *Fit these scans* (both windows), automatic fits
+  and pins of new scans, and auto-open.
+
+**Tests.** test_core: names, titles, master candidates, grouping (tolerance, rare, labels with only the
+differing motors). samples_test (new): sample 06 + another sample: positions [26, 24, 1, 1, 1] from the
+motors, P1 = 1, 3, 6, 8, …, 16, 17, Pos. column (3 → P1, 5 → P2, 2 → P3), Command "(user_abort)" for 4,
+samples list, hiding, "181" finds nothing in the ticked sample, "1-3" queues 1, 2, 3 of sample 06 only,
+peak fit takes the ticked sample's 53 scans, new scans of a hidden sample are not passed on, remembered.
+All other tests OK.
+
+---
+
 ## 2026-12-05 — v0.19.0: limits set by hand; weak phases held in scan fits
 
 **Request.** Bounds (and fixed values) for the fitted / fixed parameters of the Le Bail / Rietveld fit:

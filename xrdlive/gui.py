@@ -17,6 +17,7 @@ from . import __version__
 from . import interlog
 from . import phases as ph
 from . import processing as proc
+from . import samples as smp
 from . import scanio
 from .compare import ComparePanel, scan_no
 from .refine_panel import RefinePanel
@@ -43,6 +44,7 @@ class Backend(QObject):
     message = Signal(str)
     polled = Signal(float, float)    # timestamp, duration
     framesFetched = Signal(object)   # list of averaged frames for the comparison panel
+    structureUpdated = Signal(object)  # samples -> positions (samples.build_structure)
 
     def __init__(self):
         super().__init__()
@@ -55,6 +57,11 @@ class Backend(QObject):
         self.wanted: Optional[str] = None
         self._zip_cache = {}
         self._timer: Optional[QTimer] = None
+        self.raw_dirs: list = []
+        self.motors = list(smp.DEFAULT_MOTORS)
+        self.tol = smp.POS_TOL
+        self._master_cache: dict = {}
+        self._struct_sig = None
 
     @Slot()
     def start(self):
@@ -77,6 +84,23 @@ class Backend(QObject):
         if self._timer is not None:
             self._timer.start(0)
 
+    @Slot(object, object, float)
+    def configure_structure(self, raw_dirs, motors, tol):
+        self.raw_dirs, self.motors, self.tol = list(raw_dirs), list(motors) or list(smp.DEFAULT_MOTORS), float(tol)
+        self._struct_sig = None
+        if self._timer is not None:
+            self._timer.start(0)
+
+    def _update_structure(self, srcs):
+        """Samples, datasets and positions (master files read here, in the worker thread)."""
+        st = smp.build_structure(srcs, self.raw_dirs, self.motors, self.tol, self._master_cache)
+        sig = json.dumps({s: [d["datasets"], d["pos_of"], [p["label"] for p in d["positions"]], d.get("errors"),
+                              {k: (i.get("title"), i.get("end_reason")) for k, i in d["infos"].items()}]
+                          for s, d in st.items()}, sort_keys=True, default=str)
+        if sig != self._struct_sig:
+            self._struct_sig = sig
+            self.structureUpdated.emit(st)
+
     @Slot(str)
     def request(self, key):
         self.wanted = key
@@ -90,6 +114,10 @@ class Backend(QObject):
             if {k: s.signature for k, s in srcs.items()} != {k: s.signature for k, s in self.sources.items()}:
                 self.sources = srcs
                 self.sourcesUpdated.emit(dict(srcs))
+            try:
+                self._update_structure(srcs)
+            except Exception as e:  # positions are extra: never stop the poll for them
+                self.message.emit(f"Sample positions: {e!r}")
             if self.wanted and self.wanted in srcs:
                 self._load(self.wanted)
         except Exception as e:  # never let the poll loop die
@@ -186,6 +214,7 @@ class MainWindow(QtWidgets.QMainWindow):
     sigConfigure = Signal(object, int, int)
     sigRequest = Signal(str)
     sigFetch = Signal(object)
+    sigStructure = Signal(object, object, float)
 
     def __init__(self, folder: Optional[str] = None, poll_s: Optional[float] = None,
                  depth: Optional[int] = None, phases_path: Optional[str] = None,
@@ -203,6 +232,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.phases = []
         self.phase_checks = {}
         self.sources: Dict[str, scanio.ScanSource] = {}
+        self.structure: Dict[str, dict] = {}   # sample -> datasets, positions (samples.build_structure)
+        self.samples_off: set = set()          # samples not shown (new samples are shown)
         self.current_key: Optional[str] = None
         self.scan: Optional[scanio.Scan] = None
         self.frame = 0
@@ -414,17 +445,44 @@ class MainWindow(QtWidgets.QMainWindow):
             self.chk_log.setToolTip("Logging is off for this run (started with --no-log or without a log folder)")
         gl.addWidget(self.chk_log, 5, 0, 1, 2)
         gl.addWidget(self.btn_logdir, 5, 2, 1, 2)
+        self.ed_raw = QtWidgets.QLineEdit()
+        self.ed_raw.setPlaceholderText("RAW_DATA: auto (next to PROCESSED_DATA)")
+        self.ed_raw.setToolTip("Folder(s) with the Bliss master files (RAW_DATA/<sample>/<dataset>/<dataset>.h5), "
+                               "';'-separated. Empty: RAW_DATA next to PROCESSED_DATA (also a sample folder "
+                               "<sample>_PROCESSED_DATA next to <sample> or <sample>_RAW_DATA). The motor positions "
+                               "there group the scans into sample positions.")
+        self.ed_motors = QtWidgets.QLineEdit()
+        self.ed_motors.setToolTip("Motors that define a sample position (patterns, ','-separated). Scans with the same "
+                                  f"scanned motor and range and these motors within ±{smp.POS_TOL:g} are one position.")
+        gl.addWidget(QtWidgets.QLabel("RAW data"), 6, 0)
+        gl.addWidget(self.ed_raw, 6, 1, 1, 3)
+        gl.addWidget(QtWidgets.QLabel("Motors"), 7, 0)
+        gl.addWidget(self.ed_motors, 7, 1, 1, 3)
         self.stack.add(Section("Experiment folder (watched)", g, name="folder"))
 
         self.tree = QtWidgets.QTreeWidget()
-        self.tree.setHeaderLabels(["Scan", "No.", "Frames", "Modified", "Source", "Mask"])
+        self.tree.setHeaderLabels(["Scan", "No.", "Frames", "Modified", "Source", "Mask", "Sample", "Pos.", "Command"])
+        self.tree.headerItem().setToolTip(7, "Sample position (P1 = the one with the most scans), from the motors in "
+                                             "the Bliss master file (or the scan command)")
         self.tree.setRootIsDecorated(False)
         self.tree.setAlternatingRowColors(True)
         self.tree.sortByColumn(3, Qt.DescendingOrder)   # newest first
         self.tree.setSortingEnabled(True)
-        self._tree_cols_set = adjustable_columns(self.tree, self.settings, "tree_cols")
+        self.tree.header().moveSection(7, 2)          # Pos. next to the scan number
+        self._tree_cols_set = adjustable_columns(self.tree, self.settings, "tree_cols2")
         self.tree.setMinimumHeight(80)
-        self.stack.add(Section("Scans", self.tree, grow=True, name="scans", scroll=False), 3)
+        self.lst_samples = QtWidgets.QListWidget()
+        self.lst_samples.setToolTip("Samples (folders of the experiment). Tick the ones to look at: the scan list, "
+                                    "'Fit these scans', automatic fits and pins, and the trends follow. "
+                                    "Right-click: only this sample / all.")
+        self.lst_samples.setContextMenuPolicy(Qt.CustomContextMenu)
+        sw = QtWidgets.QWidget()
+        swl = QtWidgets.QVBoxLayout(sw)
+        swl.setContentsMargins(0, 0, 0, 0)
+        swl.setSpacing(2)
+        swl.addWidget(self.lst_samples)
+        swl.addWidget(self.tree, 1)
+        self.stack.add(Section("Scans", sw, grow=True, name="scans", scroll=False), 3)
 
         g = QtWidgets.QWidget()
         gl = QtWidgets.QGridLayout(g)
@@ -580,6 +638,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spin_depth.valueChanged.connect(self._configure_backend)
         self.spin_poll.valueChanged.connect(self._configure_backend)
         self.tree.itemSelectionChanged.connect(self._tree_selected)
+        self.lst_samples.itemChanged.connect(self._sample_ticked)
+        self.lst_samples.customContextMenuRequested.connect(self._samples_menu)
+        self.ed_raw.editingFinished.connect(self._configure_structure)
+        self.ed_motors.editingFinished.connect(self._configure_structure)
         self.cmb_bg.currentIndexChanged.connect(lambda *_: self._recompute(reset_levels=True))
         self.cmb_norm.currentIndexChanged.connect(lambda *_: self._norm_changed())
         self.spin_pk0.valueChanged.connect(lambda *_: self._pk_spins_changed())
@@ -631,6 +693,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spin_poll.setValue(poll_s if poll_s is not None else float(s.value("poll", 3.0)))
         self.chk_newest.setChecked(s.value("newest", True, bool))
         self.chk_follow.setChecked(s.value("follow", False, bool))
+        self.ed_raw.setText(s.value("raw_dirs", "", str))
+        self.ed_motors.setText(s.value("motors", ", ".join(smp.DEFAULT_MOTORS), str))
+        try:
+            self.samples_off = set(json.loads(s.value("samples_off", "[]", str)))
+        except Exception:
+            self.samples_off = set()
         if s.value("norm") is not None:
             self.cmb_bg.setCurrentIndex(int(s.value("bgmode", 0)))
             self.cmb_norm.setCurrentIndex(int(s.value("norm", 0)))
@@ -678,6 +746,9 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("poll", self.spin_poll.value())
         s.setValue("newest", self.chk_newest.isChecked())
         s.setValue("follow", self.chk_follow.isChecked())
+        s.setValue("raw_dirs", self.ed_raw.text())
+        s.setValue("motors", self.ed_motors.text())
+        s.setValue("samples_off", json.dumps(sorted(self.samples_off)))
         s.setValue("bgmode", self.cmb_bg.currentIndex())
         s.setValue("norm", self.cmb_norm.currentIndex())
         s.setValue("pk0", self.spin_pk0.value())
@@ -744,6 +815,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sigConfigure.connect(self.backend.configure, Qt.QueuedConnection)
         self.sigRequest.connect(self.backend.request, Qt.QueuedConnection)
         self.sigFetch.connect(self.backend.fetch, Qt.QueuedConnection)
+        self.sigStructure.connect(self.backend.configure_structure, Qt.QueuedConnection)
         # Backend signals are emitted in the worker thread. Connect them only to bound
         # methods of this window, queued, so the slots run in the GUI thread. A lambda
         # here would run in the worker thread and touch widgets from there.
@@ -753,8 +825,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.backend.message.connect(self._backend_message, q)
         self.backend.polled.connect(self._polled, q)
         self.backend.framesFetched.connect(self._frames_fetched, q)
+        self.backend.structureUpdated.connect(self._structure_updated, q)
         self._wthread.start()
+        self._configure_structure()
         self._configure_backend()
+
+    def _configure_structure(self):
+        raw = [r.strip().strip('"') for r in self.ed_raw.text().split(";") if r.strip()]
+        motors = [m.strip() for m in self.ed_motors.text().replace(";", ",").split(",") if m.strip()]
+        interlog.action("positions", "; ".join(raw) or "RAW auto", ", ".join(motors))
+        self.sigStructure.emit(raw, motors or list(smp.DEFAULT_MOTORS), smp.POS_TOL)
 
     def _configure_backend(self):
         roots = [r.strip().strip('"') for r in self.ed_folder.text().split(";") if r.strip()]
@@ -799,6 +879,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 time.strftime("%m-%d %H:%M:%S", time.localtime(s.mtime)),
                 "zip" if s.kind == "zip" else "folder",
                 scanio.mask_basename(s.mask) or "?",
+                smp.parse_key(s.key)[0], "", "",
             ])
             it.setToolTip(5, s.mask or "mask not found in header")
             it.setData(0, Qt.UserRole, s.key)
@@ -822,25 +903,150 @@ class MainWindow(QtWidgets.QMainWindow):
             f.setBold(True)
             sel_item.setFont(0, f)
         self.tree.blockSignals(False)
+        self._fill_samples()
+        self._apply_structure()
 
         new_keys = set(srcs) - old_keys
+        shown_new = {k for k in new_keys if self.sample_shown(k)}
         if self._first_sources:
             interlog.action("scans found", len(srcs))
         elif new_keys:
             interlog.action("new scans", ", ".join(sorted(new_keys)))
-        self.compare.sources_changed(srcs, set() if self._first_sources else new_keys)
-        self.fitwin.sources_changed(srcs, set() if self._first_sources else new_keys)
-        self.refine_panel.sources_changed(srcs, set() if self._first_sources else new_keys)
+        self.compare.sources_changed(srcs, set() if self._first_sources else shown_new)
+        self.fitwin.sources_changed(srcs, set() if self._first_sources else shown_new)
+        self.refine_panel.sources_changed(srcs, set() if self._first_sources else shown_new)
         if order:
-            newest = order[0].key
+            shown = [s for s in order if self.sample_shown(s.key)] or order
+            newest = shown[0].key
             if self.current_key is None or self.current_key not in srcs:
                 self.open_scan(newest)
-            elif self.chk_newest.isChecked() and not self._first_sources and newest in new_keys:
+            elif self.chk_newest.isChecked() and not self._first_sources and newest in shown_new:
                 self.open_scan(newest)
         if srcs and not self._restore_offered:
             self._restore_offered = True
             QTimer.singleShot(300, self.compare.offer_restore)   # pins of the last session?
         self._first_sources = False
+
+    # ------------------------------------------------------------------ samples and positions
+    def sample_of(self, key: str) -> str:
+        return smp.parse_key(key)[0]
+
+    def sample_shown(self, key: str) -> bool:
+        return self.sample_of(key) not in self.samples_off
+
+    def shown_samples(self):
+        return sorted({self.sample_of(k) for k in self.sources} - self.samples_off)
+
+    def position_of(self, key: str) -> Optional[dict]:
+        """The sample position of a scan ({id, label, n, rare, …}) or None if unknown."""
+        st = self.structure.get(self.sample_of(key)) or {}
+        pid = (st.get("pos_of") or {}).get(key)
+        return next((p for p in st.get("positions") or [] if p["id"] == pid), None) if pid else None
+
+    def scan_info(self, key: str) -> dict:
+        return ((self.structure.get(self.sample_of(key)) or {}).get("infos") or {}).get(key) or {}
+
+    @Slot(object)
+    def _structure_updated(self, st):
+        self.structure = st
+        n_pos = {s: len(d.get("positions") or []) for s, d in st.items()}
+        interlog.action("sample positions", "; ".join(f"{s}: {n} positions" for s, n in n_pos.items()))
+        for s, d in st.items():
+            for e in d.get("errors") or []:
+                self.statusBar().showMessage(f"{s}: {e}", 8000)
+        self._fill_samples()
+        self._apply_structure()
+        self._notify_samples()
+
+    def _fill_samples(self):
+        """One checkable row per sample (newest first): scans, positions; tooltip lists the positions."""
+        by = {}
+        for k, s in self.sources.items():
+            by.setdefault(self.sample_of(k), []).append(s)
+        names = sorted(by, key=lambda n: -max(s.mtime for s in by[n]))
+        lw = self.lst_samples
+        lw.blockSignals(True)
+        lw.clear()
+        for n in names:
+            d = self.structure.get(n) or {}
+            pos = d.get("positions") or []
+            main = [p for p in pos if not p["rare"]]
+            txt = f"{n}  ({len(by[n])} scans" + (f", {len(main)} positions" if pos else "") + ")"
+            it = QtWidgets.QListWidgetItem(txt)
+            it.setData(Qt.UserRole, n)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked if n in self.samples_off else Qt.Checked)
+            src = {"motors": "motors of the master file", "title": "scan commands (no motor values found)",
+                   "name": "no master file found"}.get(d.get("source", "name"), "")
+            tip = [n, f"positions from: {src}"] + [f"{p['id']} · {p['n']} scans{' (rare)' if p['rare'] else ''} · "
+                                                   f"{p['label']}" for p in pos]
+            tip += [f"{ds}: {m or 'no master file'}" for ds, m in (d.get("datasets") or {}).items()]
+            it.setToolTip("\n".join(tip))
+            lw.addItem(it)
+        lw.blockSignals(False)
+        rh = lw.sizeHintForRow(0) if names else 18
+        lw.setFixedHeight(max(1, min(len(names), 4)) * max(rh, 16) + 2 * lw.frameWidth() + 2)
+        lw.setVisible(len(names) > 1 or bool(self.structure))
+
+    def _apply_structure(self):
+        """Pos. / Command columns of the scan list; rows of samples not ticked are hidden."""
+        for i in range(self.tree.topLevelItemCount()):
+            it = self.tree.topLevelItem(i)
+            key = it.data(0, Qt.UserRole)
+            p = self.position_of(key)
+            info = self.scan_info(key)
+            it.setText(7, p["id"] if p else "")
+            if p:
+                it.setData(7, SORT_ROLE, int(p["id"][1:]))
+                it.setToolTip(7, f"{p['id']}: {p['n']} scans · {p['label']}")
+                it.setForeground(7, QtGui.QColor("#999" if p["rare"] else "#000"))
+            cmd = info.get("title", "")
+            if info.get("end_reason") and info["end_reason"] != "SUCCESS":
+                cmd += f"  ({info['end_reason'].lower()})"
+            it.setText(8, cmd)
+            it.setHidden(not self.sample_shown(key))
+
+    def _sample_ticked(self, item):
+        n = item.data(Qt.UserRole)
+        if item.checkState() == Qt.Checked:
+            self.samples_off.discard(n)
+        else:
+            self.samples_off.add(n)
+        interlog.action("sample shown" if n not in self.samples_off else "sample hidden", n)
+        self._apply_structure()
+        self._notify_samples()
+
+    def _samples_menu(self, pos):
+        it = self.lst_samples.itemAt(pos)
+        m = QtWidgets.QMenu(self)
+        a_only = m.addAction("Only this sample") if it is not None else None
+        a_all = m.addAction("All samples")
+        a = m.exec(self.lst_samples.mapToGlobal(pos))
+        names = [self.lst_samples.item(i).data(Qt.UserRole) for i in range(self.lst_samples.count())]
+        if a is None:
+            return
+        if a == a_only:
+            self.samples_off = set(names) - {it.data(Qt.UserRole)}
+        elif a == a_all:
+            self.samples_off -= set(names)
+        self._fill_samples()
+        self._apply_structure()
+        self._notify_samples()
+
+    def set_samples_shown(self, names):
+        """Show exactly these samples (tests, other windows)."""
+        allnames = {self.sample_of(k) for k in self.sources}
+        self.samples_off = allnames - set(names)
+        self._fill_samples()
+        self._apply_structure()
+        self._notify_samples()
+
+    def _notify_samples(self):
+        for w in (getattr(self.refine_panel, "trends", None), getattr(self.refine_panel, "scanview", None),
+                  getattr(self, "fitwin", None)):
+            fn = getattr(w, "samples_changed", None)
+            if fn is not None:
+                fn()
 
     def _tree_selected(self):
         items = self.tree.selectedItems()
