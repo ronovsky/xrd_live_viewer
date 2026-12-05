@@ -301,7 +301,11 @@ the scan list*; the scan filter (`1-20`, empty = all) applies to that choice onl
 scans take only that choice's new scans. The status line names the sample.
 When a sample gets no positions, its row says why, in red ("⚠ no positions: …": no master file found —
 the tooltip lists every path tried —, h5py not installed, or the read error), not only in the status bar.
-`run_viewer.bat` installs packages missing from `requirements.txt` (e.g. h5py after a `git pull`).
+`run_viewer.bat` installs packages missing from `requirements.txt` after a `git pull` (binary packages
+only). h5py has no Windows package for Python 3.15: on 3.15 the viewer reads the master files through the
+refinement environment's Python (`.venv-refine/…/python -m xrdlive.samples MASTER MOTORS` → JSON, in the
+worker thread, no console window); `run_viewer.bat` / `install_refine.bat` put h5py into `.venv-refine`.
+Without either, the sample's row says "install the refinement environment (install_refine.bat)".
 Layout: at the beamline `…/RAW_DATA/<sample>/…` and `…/PROCESSED_DATA/<sample>/…` side by side (tested
 with the master in such a tree: found in RAW_DATA, and the PROCESSED copy's links resolve). New samples are ticked; the unticked ones
 are remembered (`samples_off`).

@@ -23,8 +23,11 @@ Reading HDF5 is file I/O: call it from a worker thread.
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 import re
+import subprocess
+import sys
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -199,6 +202,39 @@ def read_master(path: str, motors: Sequence[str] = DEFAULT_MOTORS) -> Dict[int, 
     return out
 
 
+def helper_python() -> Optional[str]:
+    """Another Python of this repository that may have h5py (.venv-refine: Python 3.11–3.14; h5py has no
+    wheels for 3.15, the viewer's own Python)."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for p in (os.path.join(root, ".venv-refine", "Scripts", "python.exe"),
+              os.path.join(root, ".venv-refine", "bin", "python")):
+        if os.path.isfile(p) and os.path.abspath(p) != os.path.abspath(sys.executable):
+            return p
+    return None
+
+
+def read_master_any(path: str, motors: Sequence[str] = DEFAULT_MOTORS, timeout: float = 120.0) -> Dict[int, dict]:
+    """read_master here if h5py imports, else in .venv-refine's Python (`python -m xrdlive.samples`)."""
+    try:
+        import h5py  # noqa: F401
+    except ImportError:
+        py = helper_python()
+        if py is None:
+            raise ImportError("h5py is not installed (and has no package for this Python); install the "
+                              "refinement environment (install_refine.bat): its Python reads the master files")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        r = subprocess.run([py, "-m", "xrdlive.samples", path, ",".join(motors)], capture_output=True, text=True,
+                           encoding="utf-8", timeout=timeout, creationflags=flags,
+                           cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        if r.returncode != 0:
+            tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or ["?"]
+            if "No module named 'h5py'" in tail[0]:
+                raise ImportError("h5py is missing in .venv-refine too: run install_refine.bat (or run_viewer.bat)")
+            raise RuntimeError(f"reading the master in .venv-refine failed: {tail[0]}")
+        return {int(k): v for k, v in json.loads(r.stdout).items()}
+    return read_master(path, motors)
+
+
 def _same(a: dict, b: dict, tol: float) -> bool:
     if set(a["scanned"]) != set(b["scanned"]):
         return False
@@ -282,11 +318,10 @@ def build_structure(sources: Dict[str, object], raw_dirs: Sequence[str] = (), mo
                 if ck not in cache:
                     for old in [c for c in cache if c[0] == ck[0]]:
                         cache.pop(old, None)
-                    cache[ck] = read_master(path, motors)
+                    cache[ck] = read_master_any(path, motors)
                 scans = cache[ck]
-            except ImportError:
-                smp.setdefault("errors", []).append("h5py is not installed: run install.bat (or start with "
-                                                    "run_viewer.bat, which installs it)")
+            except ImportError as e:
+                smp.setdefault("errors", []).append(str(e) or "h5py is not installed")
             except Exception as e:     # noqa: BLE001 - a master being written may be unreadable for a moment
                 smp.setdefault("errors", []).append(f"{os.path.basename(path)}: {type(e).__name__}: {e}")
         for k in keys:
@@ -301,3 +336,10 @@ def build_structure(sources: Dict[str, object], raw_dirs: Sequence[str] = (), mo
         smp["positions"] = group_positions(known, tol) if known else []
         smp["pos_of"] = {k: p["id"] for p in smp["positions"] for k in p["keys"]}
     return out
+
+
+if __name__ == "__main__":
+    # helper for viewers whose Python has no h5py: print a master's scans as JSON
+    out = read_master(sys.argv[1], [m for m in (sys.argv[2] if len(sys.argv) > 2 else "").split(",") if m]
+                      or DEFAULT_MOTORS)
+    sys.stdout.write(json.dumps({str(k): v for k, v in out.items()}))

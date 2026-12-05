@@ -426,16 +426,20 @@ def test_sample_structure_reports_why_no_positions():
     st = smp.build_structure(src)["s1"]
     assert not st["positions"] and "no master file; looked for" in st["errors"][0]
     assert os.path.join("RAW_DATA", "s1", "s1_0001", "s1_0001.h5") in st["errors"][0]
-    open(os.path.join(ds, "s1_0001.h5"), "wb").close()     # found, but h5py missing
-    real = smp.read_master
-    def no_h5py(*a, **k):
-        raise ImportError("No module named 'h5py'")
-    smp.read_master = no_h5py
+    open(os.path.join(ds, "s1_0001.h5"), "wb").close()     # found, but no h5py here and no .venv-refine
+    import sys
+    saved, real_helper = sys.modules.get("h5py"), smp.helper_python
+    sys.modules["h5py"] = None                              # import h5py → ImportError
+    smp.helper_python = lambda: None
     try:
         st = smp.build_structure(src)["s1"]
     finally:
-        smp.read_master = real
-    assert not st["positions"] and "h5py is not installed" in st["errors"][0]
+        smp.helper_python = real_helper
+        if saved is None:
+            sys.modules.pop("h5py", None)
+        else:
+            sys.modules["h5py"] = saved
+    assert not st["positions"] and "h5py is not installed" in st["errors"][0] and "install_refine" in st["errors"][0]
 
 
 if __name__ == "__main__":

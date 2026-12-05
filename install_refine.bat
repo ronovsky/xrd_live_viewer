@@ -38,7 +38,7 @@ if not exist .venv-refine\Scripts\python.exe (
 )
 
 .venv-refine\Scripts\python -m pip install --upgrade pip
-.venv-refine\Scripts\python -m pip install --only-binary=gemmi numpy -r requirements-refine.txt
+.venv-refine\Scripts\python -m pip install --only-binary=gemmi,h5py numpy -r requirements-refine.txt
 if errorlevel 1 (echo Installation failed - see above. If only rietx-kernels failed, set RIETX_COMPILED=0 and retry. & pause & exit /b 1)
 .venv-refine\Scripts\python -c "import rietx, gemmi; print('rietx', rietx.__version__, 'OK')"
 echo.

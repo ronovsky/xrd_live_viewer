@@ -105,6 +105,26 @@ def main():
     check([p["n"] for p in pos] == [26, 24, 1, 1, 1] and [p["rare"] for p in pos] == [False, False, True, True, True],
           f"P1 26, P2 24 scans, three single scans: {[p['n'] for p in pos]}")
     server_layout(w, big, tmp, check)
+    # viewer Python without h5py (Python 3.15): the master is read by .venv-refine's Python
+    raw = next(iter((w.structure.get(big) or {}).get("datasets", {}).values()), "")
+    if raw and smp.helper_python():
+        saved = sys.modules.get("h5py")
+        sys.modules["h5py"] = None
+        try:
+            t0 = time.time()
+            via = smp.read_master_any(raw)
+        finally:
+            if saved is None:
+                sys.modules.pop("h5py", None)
+            else:
+                sys.modules["h5py"] = saved
+        direct = smp.read_master(raw)
+        same = sorted(via) == sorted(direct) and all(
+            via[n]["fixed"] == direct[n]["fixed"] and list(via[n]["scanned"]["h1tz"]) == list(direct[n]["scanned"]["h1tz"])
+            and via[n]["axis"] == direct[n]["axis"] for n in direct)
+        check(same, f"without h5py: master read through .venv-refine, same result ({time.time() - t0:.1f} s)")
+    else:
+        print("      (no .venv-refine: the no-h5py path is not tested)")
     no = {smp.parse_key(k)[2]: k for k in w.sources if w.sample_of(k) == big}
     p1 = [smp.parse_key(k)[2] for k in pos[0]["keys"]] if pos else []
     check(p1[:9] == [1, 3, 6, 8, 10, 12, 14, 16, 17], f"P1 starts 1, 3, 6, 8, … 16, 17: {p1[:9]}")

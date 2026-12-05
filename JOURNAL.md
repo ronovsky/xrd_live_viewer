@@ -4,6 +4,27 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.22.3: sample positions on Python 3.15 (h5py read through .venv-refine)
+
+**Report.** With v0.22.2 run_viewer.bat tried to install h5py on the user's PC and failed: the viewer
+runs on Python 3.15, h5py has no Windows wheel for 3.15, pip fell back to building from source and found
+no HDF5 library ("Could not find module 'hdf5.dll'").
+
+**Decisions.**
+- Same answer as for rietx (gemmi): use the refinement environment (.venv-refine, Python 3.11–3.14, where
+  h5py wheels exist). When `import h5py` fails, `samples.read_master_any` runs
+  `.venv-refine python -m xrdlive.samples MASTER MOTORS`, which prints the scans as JSON (0.9 s for sample
+  06's 105 MB master); from the backend thread, without a console window.
+- requirements.txt: `h5py; python_version < "3.15"` (install.bat no longer tries to compile it);
+  requirements-refine.txt and install_refine.bat install h5py (binary only); run_viewer.bat installs only
+  binary packages, skips h5py on 3.15 and adds h5py to an existing .venv-refine.
+
+**Tests.** test_core: no h5py and no .venv-refine → "install the refinement environment". samples_test:
+with h5py blocked in the viewer's Python, the master read through .venv-refine equals the direct read
+(fixed motors, scanned range, per-point axis). All other tests OK.
+
+---
+
 ## 2026-12-05 — v0.22.2: say why a sample has no positions; run_viewer installs missing packages
 
 **Report.** v0.22.1 did not assign positions on the user's PC.
