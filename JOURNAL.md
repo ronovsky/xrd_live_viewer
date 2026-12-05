@@ -4,6 +4,29 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.24.0: shifted scan ranges are one position; all motors on hover and under the slider
+
+**Request.** Show all relevant motor positions when hovering over positions, the ones changing between
+positions in bold, and a line with them under the slider. Checking sample 06 first, the user asked to merge
+P3 (scan 2, h1tz −3.44→−3.14) and P4 (scan 4, −3.64→−3.34): same spot, the range moved by 0.2.
+
+**Decision.** Scanned ranges no longer have to match within ±0.005: same width (±0.005) and overlapping is
+enough, so a re-centred range on the same layer is one position, while a range moved by more than its
+width (another layer) stays separate. The position keeps the union of the ranges and its label says
+"(shifted)". Each position now carries `differ` (motors whose fixed value or scanned range differs between
+positions) and `shifted`. `samples.motor_parts` / `motor_html` format all motors: scanned first, then the
+changing ones (bold), then the rest. Tooltips of the Pos. column, sample rows and series position rows
+use it (rich text); a new line under the frame slider shows the open scan's own values.
+Labels of merged positions change, so their tick in the series boxes falls back to the default once.
+
+**Tests.** Sample 06: P1 26, P2 24, P3 2 (scans 2, 4, shifted), P4 1 (54); differ = h1tz, h1tx, h1ty, nai,
+sampx, sampy. test_core 27 OK (new: shifted/other layer/wider ranges, motor_parts order). samples_test OK
+(new checks: P3 merge, Pos. tooltip bold/plain motors, motor line under the slider, hidden without motors).
+series_test OK (4 positions in the series box). live, compare, layout, log, yrange, smoke OK; fit_test
+(scans 0179, 0181) and scanfit_test (0181) OK. Not checked on a real screen (offscreen tests only).
+
+---
+
 ## 2026-12-05 — v0.23.0: one environment for the whole program
 
 **Request.** One environment instead of `.venv` (viewer) + `.venv-refine` (rietx, and since v0.22.3 h5py).

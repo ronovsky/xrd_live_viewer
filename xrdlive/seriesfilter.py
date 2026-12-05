@@ -63,12 +63,12 @@ class SeriesFilter(QtWidgets.QGroupBox):
         lw = self.lst_pos
         lw.clear()
         rows = self.win.position_rows()
-        for key, text, on, rare in rows:
+        for key, text, on, rare, tip in rows:
             it = QtWidgets.QListWidgetItem(text)
             it.setData(Qt.UserRole, key)
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if on else Qt.Unchecked)
-            it.setToolTip(text)
+            it.setToolTip(tip)
             if rare:
                 it.setForeground(QtGui.QColor("#888"))
             lw.addItem(it)

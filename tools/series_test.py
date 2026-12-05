@@ -93,7 +93,7 @@ def main():
     check(sorted(ser) == ["frame 30 · P1", "frame 30 · P2"] and nos("frame 30 · P1") == sorted(valid & pos["P1"])
           and nos("frame 30 · P2") == sorted(valid & pos["P2"]), "one series per position, rare positions unticked")
     tb = w.refine_panel.trends.series_box
-    check(tb.chk_split.isChecked() and tb.lst_pos.count() == 5, "Refinement trends show the same setting")
+    check(tb.chk_split.isChecked() and tb.lst_pos.count() == 4, "Refinement trends show the same setting (4 positions)")
     lw = fw.series_box.lst_pos
     for i in range(lw.count()):
         if lw.item(i).text().startswith("P3"):

@@ -68,7 +68,7 @@ def server_layout(w, big, tmp, check):
     found = next(iter((d.get("datasets") or {}).values()), "")
     check(os.path.normcase(found) == os.path.normcase(os.path.join(rdir, ds + ".h5")),
           f"server layout: master found in RAW_DATA ({os.path.relpath(found, root) if found else None})")
-    check([p["n"] for p in d.get("positions") or []] == [26, 24, 1, 1, 1], "server layout: same positions")
+    check([p["n"] for p in d.get("positions") or []] == [26, 24, 2, 1], "server layout: same positions")
     if os.path.isfile(os.path.join(pdir, ds + ".h5")):
         info = smp.read_master(os.path.join(pdir, ds + ".h5"))
         check(info and all(i["source"] == "motors" for i in info.values()),
@@ -102,8 +102,13 @@ def main():
     for p in pos:
         print(f"      {p['id']} {p['n']:3d} {'rare' if p['rare'] else '    '} {p['label']}")
     check(d.get("source") == "motors", f"positions from motors ({d.get('source')})")
-    check([p["n"] for p in pos] == [26, 24, 1, 1, 1] and [p["rare"] for p in pos] == [False, False, True, True, True],
-          f"P1 26, P2 24 scans, three single scans: {[p['n'] for p in pos]}")
+    check([p["n"] for p in pos] == [26, 24, 2, 1] and [p["rare"] for p in pos] == [False, False, True, True],
+          f"P1 26, P2 24 scans, P3 scans 2 + 4 (h1tz range shifted 0.2), P4 scan 54: {[p['n'] for p in pos]}")
+    p3 = pos[2] if len(pos) > 2 else {}
+    check(p3.get("shifted") == ["h1tz"] and "h1tz -3.64→-3.14 (shifted)" in p3.get("label", ""),
+          f"P3: shifted range in the label: {p3.get('label')!r}")
+    check(pos and set(pos[0]["differ"]) == {"h1tz", "h1tx", "h1ty", "nai", "sampx", "sampy"},
+          f"motors that differ between positions: {pos[0]['differ'] if pos else None}")
     server_layout(w, big, tmp, check)
     # viewer Python without h5py (Python 3.15): the master is read by .venv-refine's Python
     raw = next(iter((w.structure.get(big) or {}).get("datasets", {}).values()), "")
@@ -131,8 +136,14 @@ def main():
     # scan list: Pos. and Command columns
     items = {w.tree.topLevelItem(i).data(0, Qt.UserRole): w.tree.topLevelItem(i) for i in range(w.tree.topLevelItemCount())}
     it3, it2, it4, it5 = (items.get(no.get(n)) for n in (3, 2, 4, 5))
-    check(it3 is not None and it3.text(7) == "P1" and it5.text(7) == "P2" and it2.text(7) == "P3",
-          f"Pos. column: scan 3 {it3.text(7) if it3 else ''}, scan 5 {it5.text(7) if it5 else ''}, scan 2 {it2.text(7) if it2 else ''}")
+    check(it3 is not None and it3.text(7) == "P1" and it5.text(7) == "P2" and it2.text(7) == "P3"
+          and it4.text(7) == "P3",
+          f"Pos. column: scan 3 {it3.text(7) if it3 else ''}, scan 5 {it5.text(7) if it5 else ''}, "
+          f"scan 2 {it2.text(7) if it2 else ''}, scan 4 {it4.text(7) if it4 else ''}")
+    tt = it3.toolTip(7) if it3 else ""
+    check("<b>h1tx 6.6818</b>" in tt and "<b>h1tz -3.578→-3.278</b>" in tt and "saz2 85" in tt
+          and "<b>saz2" not in tt and tt.count("<br>") >= 20,
+          f"Pos. tooltip: all motors, the changing ones bold ({tt.count('<br>')} lines)")
     check(it4 is not None and "ascan h1tz" in it4.text(8) and "user_abort" in it4.text(8), f"Command column: {it4.text(8) if it4 else ''}")
     # second axis of the heatmap: the scanned motor (h1tz) at each frame
     w.open_scan(no[3])
@@ -150,6 +161,10 @@ def main():
     check(len(rows) >= 3 and all(abs(w.motor_axis.value_at(r) - v) < 1e-6 for r, v in zip(rows, vals))
           and all(abs(v / lv[0][0] - round(v / lv[0][0])) < 1e-6 for v in vals), f"ticks at round h1tz values: {labs}")
     check("h1tz -3.5" in w.lbl_frame.text(), f"frame label: {w.lbl_frame.text()!r}")
+    ml = w.lbl_motors.text()
+    check(w.lbl_motors.isVisible() and "<b>P1</b> (26 scans)" in ml and "<b>nai -0.293</b>" in ml
+          and "fty -500.053" in ml and "<b>fty" not in ml,
+          f"motor line under the slider: {ml[:120]!r}…")
     if shot:
         w.grab().save(os.path.splitext(shot)[0] + "_motor.png")
     other_key = next(k for k in w.sources if not k.startswith(big))
@@ -157,6 +172,7 @@ def main():
     check(wait(lambda: w.scan is not None and w.scan.key == other_key, 60, app), "scan without master opened")
     app.processEvents()
     check(not w.p3.getAxis("right").isVisible(), "no motor axis without motor values")
+    check(not w.lbl_motors.isVisible(), "no motor line without motor values")
     # samples list
     names = {w.lst_samples.item(i).data(Qt.UserRole): w.lst_samples.item(i) for i in range(w.lst_samples.count())}
     check(len(names) == 2 and big in names and "2 positions" in names[big].text(), f"samples list: {[i.text() for i in names.values()]}")

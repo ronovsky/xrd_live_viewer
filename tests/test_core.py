@@ -412,6 +412,18 @@ def test_sample_positions_grouping():
     # no motors at all (title only, same command): one position
     t = {f"t{n}": dict(scan=n, scanned={"h1tz": (-3.5, -3.2)}, fixed={}) for n in range(4)}
     assert [p["n"] for p in smp.group_positions(t)] == [4]
+    # range moved by less than its width (re-centred): same position; further (another layer): not
+    sh = {f"s{n}": dict(scan=n, scanned={"h1tz": (z, z + 0.3)}, fixed=dict(h1tx=1.0))
+          for n, z in enumerate((-3.44, -3.64, -3.44, -4.0))}
+    sh["s9"] = dict(scan=9, scanned={"h1tz": (-3.44, -2.84)}, fixed=dict(h1tx=1.0))   # wider: not
+    pos = smp.group_positions(sh)
+    assert [p["n"] for p in pos] == [3, 1, 1] and pos[0]["shifted"] == ["h1tz"]
+    assert pos[0]["scanned"]["h1tz"][0] == -3.64 and abs(pos[0]["scanned"]["h1tz"][1] + 3.14) < 1e-9
+    assert pos[0]["differ"] == ["h1tz"]
+    # motors for display: scanned first, then the changing ones (bold), then the rest
+    parts = smp.motor_parts({"h1tz": (-3.578, -3.278)}, dict(fty=-500.053, h1tx=6.6818, nth=0.0), ["h1tx"])
+    assert parts == [("h1tz -3.578→-3.278", False), ("h1tx 6.6818", True), ("fty -500.053", False), ("nth 0", False)]
+    assert smp.motor_html({}, dict(a=1.5, b=2.0), ["b"]) == "<b>b 2</b> · a 1.5"
 
 
 def test_sample_structure_reports_why_no_positions():

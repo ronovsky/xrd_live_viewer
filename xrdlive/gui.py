@@ -1,6 +1,7 @@
 """Main window of the live XRD scan viewer."""
 from __future__ import annotations
 
+import html
 import json
 import os
 import time
@@ -315,6 +316,15 @@ class MainWindow(QtWidgets.QMainWindow):
         bar2.addWidget(self.lbl_frame)
         self.slider.setMinimumWidth(300)
         vl.addLayout(bar2)
+        # line 3: the motors of the open scan (bold: those that differ between the sample's positions)
+        self.lbl_motors = QtWidgets.QLabel("")
+        self.lbl_motors.setTextFormat(Qt.RichText)
+        self.lbl_motors.setWordWrap(True)
+        self.lbl_motors.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.lbl_motors.setToolTip("Motors of the open scan, from the Bliss master in RAW_DATA. Bold: motors that "
+                                   "differ between the positions of this sample.")
+        self.lbl_motors.setVisible(False)
+        vl.addWidget(self.lbl_motors)
 
         # --- plots
         self.split = QtWidgets.QSplitter(Qt.Horizontal)
@@ -988,7 +998,30 @@ class MainWindow(QtWidgets.QMainWindow):
         self._fill_samples()
         self._apply_structure()
         self._update_motor_axis()
+        self._update_motor_line()
         self._notify_samples()
+
+    def position_tip(self, p: dict, head: str = "") -> str:
+        """Tooltip (HTML) of a sample position: all its motors, those that differ between positions in bold."""
+        t = f"<b>{html.escape(head + p['id'])}</b> · {p['n']} scans{' (rare)' if p['rare'] else ''}"
+        if p.get("shifted"):
+            t += f"<br>scan range shifted between the scans: {html.escape(', '.join(p['shifted']))}"
+        body = smp.motor_html(p.get("scanned") or {}, p.get("fixed") or {}, p.get("differ") or (), sep="<br>")
+        return t + ("<br>" + body if body else "")
+
+    def _update_motor_line(self):
+        """Line under the frame slider: position and motors of the open scan."""
+        key = self.scan.key if self.scan is not None else self.current_key
+        info = self.scan_info(key) if key else {}
+        p = self.position_of(key) if key else None
+        body = smp.motor_html(info.get("scanned") or {}, info.get("fixed") or {}, (p or {}).get("differ") or ())
+        if not body:
+            self.lbl_motors.setText("")
+            self.lbl_motors.setVisible(False)
+            return
+        head = f"<b>{p['id']}</b> ({p['n']} scans): " if p else ""
+        self.lbl_motors.setText(f"<span style='font-family:Consolas'>{head}{body}</span>")
+        self.lbl_motors.setVisible(True)
 
     def _update_motor_axis(self):
         """Right axis of the heatmap: the scanned motor at each frame of the open scan (hidden if unknown)."""
@@ -1042,11 +1075,12 @@ class MainWindow(QtWidgets.QMainWindow):
             it.setCheckState(Qt.Unchecked if n in self.samples_off else Qt.Checked)
             src = {"motors": "motors of the master file", "title": "scan commands (no motor values found)",
                    "name": "no master file found"}.get(d.get("source", "name"), "")
-            tip = [n, f"positions from: {src}"] + [f"{p['id']} · {p['n']} scans{' (rare)' if p['rare'] else ''} · "
-                                                   f"{p['label']}" for p in pos]
-            tip += [f"{ds}: {m or 'no master file'}" for ds, m in (d.get("datasets") or {}).items()]
-            tip += [f"⚠ {e}" for e in errs]
-            it.setToolTip("\n".join(tip))
+            esc = html.escape
+            tip = [f"<b>{esc(n)}</b>", esc(f"positions from: {src}")]
+            tip += [self.position_tip(p).replace("<br>", " · ") for p in pos]
+            tip += [esc(f"{ds}: {m or 'no master file'}") for ds, m in (d.get("datasets") or {}).items()]
+            tip += [esc(f"⚠ {e}") for e in errs]
+            it.setToolTip("<br>".join(tip))
             lw.addItem(it)
         lw.blockSignals(False)
         rh = lw.sizeHintForRow(0) if names else 18
@@ -1063,7 +1097,7 @@ class MainWindow(QtWidgets.QMainWindow):
             it.setText(7, p["id"] if p else "")
             if p:
                 it.setData(7, SORT_ROLE, int(p["id"][1:]))
-                it.setToolTip(7, f"{p['id']}: {p['n']} scans · {p['label']}")
+                it.setToolTip(7, self.position_tip(p))
                 it.setForeground(7, QtGui.QColor("#999" if p["rare"] else "#000"))
             cmd = info.get("title", "")
             if info.get("end_reason") and info["end_reason"] != "SUCCESS":
@@ -1145,7 +1179,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return False
 
     def position_rows(self):
-        """[(key, text, shown, rare)] for the positions of the ticked samples (for the series boxes)."""
+        """[(key, text, shown, rare, tooltip)] for the positions of the ticked samples (for the series boxes)."""
         rows = []
         shown = self.shown_samples()
         multi = len(shown) > 1
@@ -1154,7 +1188,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 k = f"{s}|{p['label']}"
                 on = (self.series.get("pos_on") or {}).get(k, not p["rare"])
                 rows.append((k, (f"{s}: " if multi else "") + f"{p['id']} · {p['n']} scans · {p['label']}",
-                             on, p["rare"]))
+                             on, p["rare"], self.position_tip(p, f"{s}: " if multi else "")))
         return rows
 
     def series_group(self, key: str) -> Optional[str]:
@@ -1227,6 +1261,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.frame = min(self.frame, nf - 1)
             self.vb3.setYRange(-0.5, nf - 0.5, padding=0)
         self._update_motor_axis()
+        self._update_motor_line()
         pend = self._pending_frame
         if pend is not None and pend[0] == scan.key:
             self._pending_frame = None

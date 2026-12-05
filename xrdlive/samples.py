@@ -13,8 +13,10 @@ folder renamed ``<sample>_PROCESSED_DATA`` next to ``<sample>`` / ``<sample>_RAW
 folders set by hand. Without motor values the scan titles (``ascan h1tz -3.578 -3.278 60 5``) still
 give the scanned motor and its range.
 
-A *position* is a set of scans with the same scanned motor(s) and range and the same fixed motor
-values (within a tolerance), over the motors that matter (default h1*, sa*, n*, fty, ftz, fzh).
+A *position* is a set of scans with the same scanned motor(s) and the same fixed motor values (within a
+tolerance), over the motors that matter (default h1*, sa*, n*, fty, ftz, fzh). The scanned ranges must be
+as wide (within the tolerance) and overlap: a range moved by less than its width (re-centred on the same
+layer) is the same position, a range moved further (another layer) is not.
 Positions are numbered by how many scans they have (P1 = most): repeated measurements come first,
 alignment scans (one or two instances) last.
 
@@ -241,43 +243,90 @@ def _same(a: dict, b: dict, tol: float) -> bool:
         return False
     for n, (s0, s1) in a["scanned"].items():
         t0, t1 = b["scanned"][n]
-        if abs(s0 - t0) > tol or abs(s1 - t1) > tol:
+        if abs(abs(s1 - s0) - abs(t1 - t0)) > tol:                      # not as wide
             return False
+        if min(max(s0, s1), max(t0, t1)) - max(min(s0, s1), min(t0, t1)) <= tol:   # no overlap
+            if abs(s0 - t0) > tol or abs(s1 - t1) > tol:                # (zero-width ranges: same start)
+                return False
     for n in set(a["fixed"]) & set(b["fixed"]):
         if abs(a["fixed"][n] - b["fixed"][n]) > tol:
             return False
     return True
 
 
+def fmt_value(v: float) -> str:
+    """A motor value as the beamline shows it: up to 4 decimals, no trailing zeros."""
+    t = f"{v:.4f}".rstrip("0").rstrip(".")
+    return "0" if t in ("-0", "") else t
+
+
+def _range(rs: Sequence[Tuple[float, float]]) -> Tuple[float, float]:
+    """Union of scan ranges in the direction of the first."""
+    lo, hi = min(min(r) for r in rs), max(max(r) for r in rs)
+    return (lo, hi) if rs[0][0] <= rs[0][1] else (hi, lo)
+
+
 def group_positions(infos: Dict[object, dict], tol: float = POS_TOL) -> List[dict]:
     """Group scans (key -> info from read_master) into positions, most scans first.
 
-    Returns [{id: "P1", keys: [...], scanned, fixed, n, rare, label}]; the label names only the
-    motors that differ between positions (plus the scanned motor and range)."""
+    Returns [{id: "P1", keys: [...], scanned, fixed, n, rare, label, shifted, differ}]: `scanned` is the
+    union of the scans' ranges (`shifted` names motors whose range moved between the scans), `fixed` the
+    first scan's values, `differ` the motors (scanned or fixed) that differ between positions. The label
+    names only the scanned motors and those in `differ`."""
     groups: List[dict] = []
     for key, info in sorted(infos.items(), key=lambda kv: (kv[1].get("dataset", ""), kv[1].get("scan") or 0)):
         for g in groups:
             if _same(g["ref"], info, tol):
                 g["keys"].append(key)
+                g["infos"].append(info)
                 break
         else:
-            groups.append(dict(ref=info, keys=[key]))
+            groups.append(dict(ref=info, keys=[key], infos=[info]))
     groups.sort(key=lambda g: (-len(g["keys"]), str(g["keys"][0])))
-    # motors whose fixed value differs between positions
+    for g in groups:
+        g["scanned"] = {n: _range([i["scanned"][n] for i in g["infos"]]) for n in g["ref"]["scanned"]}
+        g["shifted"] = sorted(n for n in g["ref"]["scanned"]
+                              if any(abs(i["scanned"][n][0] - g["ref"]["scanned"][n][0]) > tol for i in g["infos"]))
+    # motors whose fixed value or scanned range differs between positions
     allm = sorted({n for g in groups for n in g["ref"]["fixed"]})
     differ = [n for n in allm
               if np.ptp([g["ref"]["fixed"][n] for g in groups if n in g["ref"]["fixed"]] or [0.0]) > tol]
+    alls = sorted({n for g in groups for n in g["scanned"]})
+    differ_s = [n for n in alls
+                if len(groups) > 1 and any(n not in g["scanned"] for g in groups)
+                or np.ptp([g["scanned"][n][0] for g in groups if n in g["scanned"]] or [0.0]) > tol
+                or np.ptp([g["scanned"][n][1] for g in groups if n in g["scanned"]] or [0.0]) > tol]
     out = []
     for i, g in enumerate(groups):
         ref = g["ref"]
-        parts = [f"{n} {s0:.4g}→{s1:.4g}" for n, (s0, s1) in sorted(ref["scanned"].items())]
+        parts = [f"{n} {s0:.4g}→{s1:.4g}" + (" (shifted)" if n in g["shifted"] else "")
+                 for n, (s0, s1) in sorted(g["scanned"].items())]
         parts += [f"{n} {ref['fixed'][n]:.4g}" for n in differ if n in ref["fixed"]]
         if not ref["scanned"] and not parts:
             parts = [ref.get("cmd") or "no motor"]
-        out.append(dict(id=f"P{i + 1}", keys=list(g["keys"]), scanned=dict(ref["scanned"]),
+        out.append(dict(id=f"P{i + 1}", keys=list(g["keys"]), scanned=dict(g["scanned"]),
                         fixed=dict(ref["fixed"]), n=len(g["keys"]), rare=len(g["keys"]) < MIN_REPEATS,
-                        label=" · ".join(parts)))
+                        shifted=list(g["shifted"]), differ=differ_s + differ, label=" · ".join(parts)))
     return out
+
+
+def motor_parts(scanned: Dict[str, Sequence[float]], fixed: Dict[str, float],
+                differ: Sequence[str] = ()) -> List[Tuple[str, bool]]:
+    """[(text, changes between positions)] for all motors of a scan or position: scanned motors first,
+    then the motors that differ between positions, then the rest (alphabetical within each)."""
+    dset = set(differ)
+    out = [(f"{n} {fmt_value(r[0])}→{fmt_value(r[1])}", n in dset) for n, r in sorted(scanned.items())]
+    rest = [n for n in sorted(fixed) if n not in scanned]
+    out += [(f"{n} {fmt_value(fixed[n])}", True) for n in rest if n in dset]
+    out += [(f"{n} {fmt_value(fixed[n])}", False) for n in rest if n not in dset]
+    return out
+
+
+def motor_html(scanned: Dict[str, Sequence[float]], fixed: Dict[str, float], differ: Sequence[str] = (),
+               sep: str = " · ") -> str:
+    """motor_parts as HTML: the motors that change between positions in bold."""
+    import html
+    return sep.join(f"<b>{html.escape(t)}</b>" if b else html.escape(t) for t, b in motor_parts(scanned, fixed, differ))
 
 
 def scan_infos_from_names(keys: Sequence[str]) -> Dict[str, dict]:

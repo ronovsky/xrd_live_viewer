@@ -317,12 +317,20 @@ folders set by hand (`raw_dirs`), else the PROCESSED copy (whose links resolve a
 title, start, end reason; from `instrument/positioners` the scanned motor(s) (arrays; range = requested
 range from the title for absolute scans, from the first value for relative ones) and the fixed motors
 matching *Motors* (default `h1*, sa*, n*, fty, ftz, fzh`). Without motor values the scan command gives the
-scanned motor and range. A **position** is a set of scans with the same scanned motors, ranges within
-±0.005 and common fixed motors within ±0.005 (mm / deg); positions are numbered P1, P2, … by number of
-scans (ties: first scan), positions with < 3 scans are *rare* (alignment, aborted; grey in the list). The
-label names the scanned motor and range and only the fixed motors that differ between positions. Example
-(06_electrolyzer_Pt_and_Ir_120kV): P1 26 scans (1, 3, 6, 8, …, 16, 17, …), P2 24 (5, 7, …), and three
-single scans (2 at the other side, 4 aborted, 54 a wide alignment scan).
+scanned motor and range. A **position** is a set of scans with the same scanned motors, common fixed
+motors within ±0.005 (mm / deg), and scanned ranges as wide (±0.005) that overlap: a range moved by less
+than its width (re-centred on the same layer) is the same position, one moved further (another layer) is
+not. Positions are numbered P1, P2, … by number of scans (ties: first scan), positions with < 3 scans are
+*rare* (alignment, aborted; grey in the list). The label names the scanned motor and the union of the
+ranges ("(shifted)" when they moved between the scans) and only the fixed motors that differ between
+positions. Example (06_electrolyzer_Pt_and_Ir_120kV): P1 26 scans (1, 3, 6, 8, …, 16, 17, …), P2 24 (5, 7,
+…), P3 scans 2 and 4 at the other side (h1tz range shifted by 0.2; 4 aborted), P4 scan 54 (wide alignment scan).
+*All motors of a position:* the tooltips of the *Pos.* column, of the sample rows and of the position rows
+of the series boxes (B20) list every motor read for the position (scanned range, then the fixed values; up
+to 4 decimals), the motors that differ between the sample's positions (fixed value or scanned range) in
+**bold** and first. A line under the frame slider shows the same for the open scan (its own values,
+"P1 (26 scans): h1tz −3.578→−3.278 · **h1tx 6.6818** · … · fty −500.053 · …"); it is hidden for scans
+without motor values.
 *Motor axis:* when the scan's master gives the scanned motor, the heatmap has a second y axis on the
 right with that motor's position ("h1tz (mm)", unit from the master), ticks at round motor values placed
 at the rows where the motor had them (the value at each scan point from `positioners`, interpolated
@@ -617,4 +625,4 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |
 | Trend series per position and left-out scans B20 (peak fit and Refinement trends: split, positions shown, typed and right-click leave-out, aborted scans, heatmap grid with columns filled per position, two samples) | `python tools/series_test.py <PROCESSED sample folder> <other scan.zip> <profile folder>` |
-| Samples and positions B19 (positions from the RAW master, Pos. / Command columns, samples list, hiding, per-sample *Fit these scans*, peak fit and new-scan hooks, remembered) | `python tools/samples_test.py <PROCESSED sample folder> <other scan.zip>` |
+| Samples and positions B19 (positions from the RAW master, shifted ranges merged, motor tooltips and line under the slider, Pos. / Command columns, samples list, hiding, per-sample *Fit these scans*, peak fit and new-scan hooks, remembered) | `python tools/samples_test.py <PROCESSED sample folder> <other scan.zip>` |
