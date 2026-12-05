@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.27.0** (2026-12-05)
+Version covered: **0.27.1** (2026-12-05)
 
 ---
 
@@ -64,7 +64,10 @@ frame on each update.
 **B6 — Frame navigation.** The frame bar has two lines: scan name, mask and instrument flags,
 averaging (B6a) and Play on the first; ◀, the frame slider (full width) ▶ and the frame label on the
 second, so long labels never squeeze the slider. Slider, ◀/▶, ←/→ (±1), PgUp/PgDn (±10), Home/End,
-Space = play/pause, click or drag the red line in the heatmap.
+Space = play/pause, click or drag the red line in the heatmap. The heatmap always shows all frames: it pans
+and zooms in q only (mouse and wheel; its y range is pinned to −0.5 … n − 0.5, also while a scan grows and
+after a double-click). Its frame line is max(3 px, *line width* + 1) thick with 18 px handles at both
+ends, which make it grabbable within ≈ ± 12 px.
 
 **B6a — Averaging the shown frame.** *average −m / +p* next to the frame slider (default 0/0 = single
 frame) shows, instead of frame f, the mean of the gap-filled raw frames f−m … f+p of the open scan,
@@ -134,8 +137,8 @@ the visible q window are shown. Overlapping labels are hidden, the stronger refl
 across all phases, ≥ max(12 px, 1.45 × label size) apart; strip: per phase row, by text width), so
 zooming in reveals more. When reflections of one phase coincide (e.g. cubic 333/511), the label is the
 representative index. *line width* (default 2 px, 0.5–8) sets the width of the dashed lines in the
-pattern, the reference lines in the heatmap, the heatmap's current-frame line and the edges of its −/+
-averaging band, and the frame line of the peak trace (strip sticks: max(2, width + 0.5) px); *hkl size* (default 9 pt,
+pattern, the reference lines in the heatmap, the edges of the heatmap's −/+ averaging band and the frame
+line of the peak trace (the heatmap's own frame line: max(3, width + 1) px, B6) (strip sticks: max(2, width + 0.5) px); *hkl size* (default 9 pt,
 5–24) and *bold* set the label font in the pattern and the strip. All three are remembered.
 Default phases: Pt, Ir, IrO₂ (rutile) on; CeO₂ (the calibrant, a = 5.411651 Å), IrO₂ hollandite, α-Ti, β-Ti, TiO₂ rutile, TiO₂ anatase,
 δ-TiH₂, graphite-2H, diamond, turbostratic C, and the polymers Kapton (PI), PEEK, PTFE, Nafion (PFSA),
@@ -722,7 +725,7 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame, Rietveld weight fractions (or the reason there are none) (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
 | Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans, slider on its own line, pins of the last session: prompt, Load, Not now) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
 | Scan list columns B3 (No. column, resize/move/hide/sort, kept over polls and restarts) and peak fit B16 (range typed and dragged, current-frame overlay in raw / displayed modes, pins, frames of all scans with a window, end-point count, automatic fit of a new scan, plots with error bars vs scan number, go-to, table sorting, export, settings) | `python tools/fit_test.py <folder with ≥ 2 scans> [q0 q1 scan-no]` |
-| Side panel sections B17 (default heights, fits a short dock, handles move, collapse, pin list grows, Refinement tab sections, remembered), thick region edges and reference-line width / hkl label size B10 | `python tools/layout_test.py <scan.zip or folder> [screenshot.png]` |
+| Side panel sections B17 (default heights, fits a short dock, handles move, collapse, pin list grows, Refinement tab sections, remembered), thick region edges and reference-line width / hkl label size B10, heatmap height fixed (q-only pan / zoom) and frame line ≥ 3 px with a ≥ ± 12 px grab zone B6 | `python tools/layout_test.py <scan.zip or folder> [screenshot.png]` |
 | Y range B7 with Auto-fit Y on and off (8 modes × frames: the curve never leaves the view) | `python tools/yrange_test.py <scan.zip>` |
 | Interaction log B18 (all four streams, no hover, session folder, earlier sessions gzipped, end line, cost per line, switching off / on in the GUI) | `python tools/log_test.py <scan.zip>` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |

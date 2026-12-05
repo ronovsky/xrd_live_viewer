@@ -4,6 +4,24 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.27.1: heatmap height fixed; thicker, easier-to-grab frame line
+
+**Request.** The heatmap should keep its height (no moving it up / down, only left / right), and its
+frame line should be thicker so it is easier to grab.
+
+**Decisions.** The heatmap's view box takes mouse pan / zoom in x only and has y limits of exactly all
+frames (−0.5 … n − 0.5, min = max y range = n), set on every scan load (a growing scan stays fully shown)
+and on double-click; auto-range in y is off. The peak trace was already y-locked and linked. Frame line:
+max(3 px, line width + 1), hover +2 px, a vertical-resize cursor, and handles at both ends: pyqtgraph's
+grab zone of an InfiniteLine is ± (largest marker / 2 + half pen width + 1) px, so 18 px handles give
+≈ ± 12–14 px along the whole line (12 px handles gave only ± 10 px).
+
+**Tests.** layout_test (new checks): q-only mouse; scaleBy / translateBy / setYRange in y leave the range at
+(−0.5, 100.5) for scan 0181; x still pans; grab zone ± 14 px at line width 4; frame line 3 px at line
+width 1; frame line 5 px at line width 4 (the band edges stay 4). Full suite in `.venv` OK (all 15).
+
+---
+
 ## 2026-12-05 — v0.27.0: suspected mask / integration artefacts; detector image window
 
 **Request.** (1) Can the phase-character module flag features most likely caused by the mask / the

@@ -12,6 +12,8 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import numpy as np  # noqa: E402
+import pyqtgraph as pg  # noqa: E402
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 
 from xrdlive.gui import MainWindow  # noqa: E402
@@ -175,10 +177,33 @@ def main():
     lines = [it for p, it in w.phase_items if p is w.p1 and not hasattr(it, "textItem")]
     check(all(abs(it.opts["pen"].widthF() - 4.0) < 1e-6 for it in lines), "line width set to 4 px")
     heat = [it for p, it in w.phase_items if p is w.p3]
-    marks = [w.frame_line.pen, w.trace_line.pen] + [ln.pen for ln in w.avg_band.lines]
+    marks = [w.trace_line.pen] + [ln.pen for ln in w.avg_band.lines]
     check((not w.chk_hmlines.isChecked() or heat) and all(abs(it.opts["pen"].widthF() - 4.0) < 1e-6 for it in heat)
-          and all(abs(pn.widthF() - 4.0) < 1e-6 for pn in marks),
-          f"heatmap lines, frame line and −/+ band edges as wide as the pattern lines ({len(heat)} heatmap sets)")
+          and all(abs(pn.widthF() - 4.0) < 1e-6 for pn in marks) and abs(w.frame_line.pen.widthF() - 5.0) < 1e-6,
+          f"heatmap lines and −/+ band edges as wide as the pattern lines, frame line 1 px wider "
+          f"({len(heat)} heatmap sets)")
+    # heatmap: y pinned to all frames, x free; frame line easy to grab
+    nf = w.scan.n_frames
+    full = (-0.5, nf - 0.5)
+    yr = lambda: tuple(w.vb3.viewRange()[1])  # noqa: E731
+    check(w.vb3.state["mouseEnabled"] == [True, False], "heatmap: mouse pans / zooms q only")
+    w.vb3.scaleBy((1, 0.4))
+    w.vb3.translateBy(y=5)
+    w.vb3.setYRange(3, 8, padding=0)
+    settle(app)
+    check(np.allclose(yr(), full, atol=1e-6), f"heatmap height fixed to all frames: {yr()}")
+    x0 = w.vb3.viewRange()[0][0]
+    w.vb3.translateBy(x=0.3)
+    settle(app)
+    check(abs(w.vb3.viewRange()[0][0] - x0 - 0.3) < 1e-6, "heatmap still pans left / right")
+    _, ortho = w.frame_line.pixelVectors(direction=pg.Point(1, 0))
+    half_px = abs(w.frame_line.boundingRect().height() / 2 / ortho.y())
+    check(half_px >= 12, f"frame line grab zone ± {half_px:.0f} px")
+    w.spin_line_w.setValue(1.0)
+    settle(app)
+    check(abs(w.frame_line.pen.widthF() - 3.0) < 1e-6, "frame line at least 3 px with thin reference lines")
+    w.spin_line_w.setValue(4.0)
+    settle(app)
     check(all(t.textItem.font().pointSize() == 14 and t.textItem.font().bold() for t, *_ in w.labels1 + w.labels2),
           "hkl labels 14 pt bold (pattern and stick strip)")
     vis = [t for t, *_ in w.labels1 if t.isVisible()]

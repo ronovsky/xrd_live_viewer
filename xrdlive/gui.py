@@ -36,6 +36,8 @@ STICK_H = 0.6         # stick height (rows are 1 unit) leaving room for the hkl 
 LABEL_PX = 12         # minimum spacing of vertical hkl labels in the pattern (pixels)
 LABEL_PT = 9          # default size of hkl labels (adjustable in the Reference phases panel)
 LINE_W = 2.0          # default width of the reference lines in the pattern (adjustable)
+FRAME_LINE_MIN = 3.0   # px: the heatmap's frame line is at least this thick (easy to grab)
+FRAME_HANDLE = 18      # px: end handles of the frame line; grab zone ± (handle / 2 + half width + 1) ≥ 12 px
 HEATMAP_MIN_I = 15.0  # heatmap shows only the strong reference lines (it gets crowded)
 AXIS_W = 70  # fixed left-axis width so the 1D plot and the stick strip line up
 
@@ -386,11 +388,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self._motor_shown = None
         self.vb3 = self.p3.getViewBox()
         self.vb3.invertY(True)
+        # all frames always visible: the heatmap pans / zooms in q only (y pinned in _fix_heat_y)
+        self.vb3.setMouseEnabled(x=True, y=False)
+        self.vb3.enableAutoRange(axis=pg.ViewBox.YAxis, enable=False)
         self.p3.setXLink(self.p1)
         self.img = pg.ImageItem()
         self.p3.addItem(self.img)
-        self.frame_line = pg.InfiniteLine(angle=0, movable=True, pen=pg.mkPen((255, 40, 40), width=1.5),
-                                          hoverPen=pg.mkPen((255, 120, 0), width=3))
+        self.frame_line = pg.InfiniteLine(angle=0, movable=True, pen=pg.mkPen((255, 40, 40), width=FRAME_LINE_MIN),
+                                          hoverPen=pg.mkPen((255, 120, 0), width=FRAME_LINE_MIN + 2))
+        # handles at both ends; their size also widens the grab zone along the whole line (pyqtgraph)
+        self.frame_line.addMarker(">|", position=0.0, size=FRAME_HANDLE)
+        self.frame_line.addMarker("|<", position=1.0, size=FRAME_HANDLE)
+        self.frame_line.setCursor(Qt.SizeVerCursor)
         self.frame_line.setZValue(20)
         self.p3.addItem(self.frame_line)
         self.avg_band = pg.LinearRegionItem((0, 0), orientation="horizontal", movable=False,
@@ -1286,7 +1295,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._recompute(reset_levels=not same)
         if not same:
             self.frame = min(self.frame, nf - 1)
-            self.vb3.setYRange(-0.5, nf - 0.5, padding=0)
+        self._fix_heat_y(nf)
         self._update_motor_axis()
         self._update_motor_line()
         pend = self._pending_frame
@@ -1821,12 +1830,18 @@ class MainWindow(QtWidgets.QMainWindow):
         if getattr(self, "detview", None) is not None:
             self.detview.phases_changed()
 
+    def _fix_heat_y(self, nf: int):
+        """Pin the heatmap's y range to all frames (also when the scan grows): no vertical pan / zoom."""
+        self.vb3.setLimits(yMin=-0.5, yMax=nf - 0.5, minYRange=nf, maxYRange=nf)
+        self.vb3.setYRange(-0.5, nf - 0.5, padding=0)
+
     def _apply_line_width(self, lw: float):
         """Frame markers drawn as thick as the reference lines (heatmap: current frame and the
         edges of the −/+ averaging band; peak trace: current frame)."""
         red = (255, 40, 40)
-        self.frame_line.setPen(pg.mkPen(red, width=lw))
-        self.frame_line.setHoverPen(pg.mkPen((255, 120, 0), width=lw + 1.5))
+        fw = max(FRAME_LINE_MIN, lw + 1.0)
+        self.frame_line.setPen(pg.mkPen(red, width=fw))
+        self.frame_line.setHoverPen(pg.mkPen((255, 120, 0), width=fw + 2))
         for ln in self.avg_band.lines:
             ln.setPen(pg.mkPen(red + (170,), width=lw))
         self.trace_line.setPen(pg.mkPen(red, width=lw))
@@ -1920,7 +1935,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.vb3.sceneBoundingRect().contains(pos):
             return
         if ev.double():
-            self.vb3.setYRange(-0.5, self.scan.n_frames - 0.5, padding=0)
+            self._fix_heat_y(self.scan.n_frames)
             self._reset_x()
             return
         self.set_frame(round(self.vb3.mapSceneToView(pos).y()))
