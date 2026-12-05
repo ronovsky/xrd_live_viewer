@@ -26,7 +26,9 @@ from PySide6.QtCore import Qt, QObject, Signal
 from . import amorph2d, interlog
 from . import samples as smp
 
-MASK_MODES = ("mask off", "mask as red overlay", "hide masked pixels")
+MASK_MODES = ("mask off", "mask as red overlay", "hide masked pixels", "compare header vs loaded mask")
+M_OFF, M_OVERLAY, M_HIDE, M_COMPARE = range(4)
+COMPARE_RGBA = {"header": (255, 0, 0, 120), "loaded": (0, 90, 255, 120), "both": (160, 0, 200, 120)}
 SCALES = ("log", "linear")
 N_RAYS = 720
 FRAME_CACHE = 12     # RAW frames kept in memory for averaging / stepping (≈ 18 MB each)
@@ -122,6 +124,19 @@ class DetectorWindow(QtWidgets.QWidget):
         self.cmb_scale = QtWidgets.QComboBox()
         self.cmb_scale.addItems(SCALES)
         self.cmb_scale.setCurrentIndex(int(s.value("dv_scale", 0)))
+        self.cmb_which = QtWidgets.QComboBox()
+        self.cmb_which.addItems(["header mask", "loaded mask"])
+        self.cmb_which.setToolTip("Which mask the overlay, 'hide masked pixels' and the cake use")
+        self.btn_loadmask = QtWidgets.QPushButton("Load mask…")
+        self.btn_loadmask.setToolTip("Load another mask (.edf) to compare with the one in the header: choose it "
+                                     "under 'use', or 'compare header vs loaded mask' (red = header only, blue = "
+                                     "loaded only, purple = both)")
+        self.btn_loadmask.clicked.connect(self._load_mask_dialog)
+        self.cmb_which.currentIndexChanged.connect(lambda *_: self._show())
+        self.alt_mask = None
+        self.alt_path = s.value("dv_altmask", "", str)
+        self.cmb_which.setCurrentIndex(int(s.value("dv_which", 0)))
+        self.cmb_which.setEnabled(False)
         self.chk_T = QtWidgets.QCheckBox("÷ T")
         self.chk_T.setToolTip("Divide by the transmission map of the last detector check (Phase character window): "
                               "removes the Soller honeycomb and the attenuation of the upper module rows")
@@ -134,7 +149,7 @@ class DetectorWindow(QtWidgets.QWidget):
         self.chk_link = QtWidgets.QCheckBox("link cake q to the pattern")
         self.chk_link.setChecked(s.value("dv_link", True, bool))
         self.btn_auto = QtWidgets.QPushButton("Auto levels")
-        for w_ in (self.cmb_mask, self.cmb_scale, self.chk_T, self.chk_ph, self.chk_art, self.chk_link, self.btn_auto):
+        for w_ in (self.cmb_mask, self.btn_loadmask, self.cmb_which, self.cmb_scale, self.chk_T, self.chk_ph, self.chk_art, self.chk_link, self.btn_auto):
             top.addWidget(w_)
         self.cmb_mask.currentIndexChanged.connect(lambda *_: self._show())
         self.cmb_scale.currentIndexChanged.connect(lambda *_: self._show(reset_levels=True))
@@ -233,6 +248,8 @@ class DetectorWindow(QtWidgets.QWidget):
     def save_settings(self):
         s = self.win.settings
         s.setValue("dv_mask", self.cmb_mask.currentIndex())
+        s.setValue("dv_altmask", self.alt_path or "")
+        s.setValue("dv_which", self.cmb_which.currentIndex())
         s.setValue("dv_scale", self.cmb_scale.currentIndex())
         s.setValue("dv_ph", self.chk_ph.isChecked())
         s.setValue("dv_art", self.chk_art.isChecked())
@@ -435,8 +452,11 @@ class DetectorWindow(QtWidgets.QWidget):
             with np.errstate(all="ignore"):
                 img = img / np.where(T > 0.02, T, np.nan)
         mode = self.cmb_mask.currentIndex()
-        mask = c["mask"]
-        if mode == 2 and mask is not None:
+        self._ensure_alt(c["img"].shape)
+        have_alt = self.alt_mask is not None
+        self.cmb_which.setEnabled(have_alt)
+        mask = self.active_mask()
+        if mode == M_HIDE and mask is not None:
             img[mask] = np.nan
         log = self.cmb_scale.currentIndex() == 0
         with np.errstate(all="ignore"):
@@ -453,19 +473,35 @@ class DetectorWindow(QtWidgets.QWidget):
         lo = self._levels[0]
         self.img.setImage(np.where(fin, disp, lo - 1), autoLevels=False, levels=self._levels)
         self.hist.setLevels(*self._levels)
-        if mode == 1 and mask is not None:
+        cmp_txt = ""
+        if mode == M_OVERLAY and mask is not None:
             rgba = np.zeros(mask.shape + (4,), np.ubyte)
             rgba[mask] = (255, 0, 0, 110)
             self.ov.setImage(rgba, autoLevels=False)
             self.ov.setVisible(True)
+        elif mode == M_COMPARE and have_alt:
+            hm = c["mask"] if c["mask"] is not None else np.zeros(c["img"].shape, bool)
+            am = self.alt_mask
+            rgba = np.zeros(hm.shape + (4,), np.ubyte)
+            only_h, only_a, both = hm & ~am, am & ~hm, hm & am
+            rgba[only_h], rgba[only_a], rgba[both] = (COMPARE_RGBA["header"], COMPARE_RGBA["loaded"],
+                                                      COMPARE_RGBA["both"])
+            self.ov.setImage(rgba, autoLevels=False)
+            self.ov.setVisible(True)
+            self.compare_counts = dict(header_only=int(only_h.sum()), loaded_only=int(only_a.sum()), both=int(both.sum()))
+            cmp_txt = (f" · <span style='color:#d00'>header only {only_h.sum():,}</span>, "
+                       f"<span style='color:#05f'>loaded only {only_a.sum():,}</span>, "
+                       f"<span style='color:#a0c'>both {both.sum():,}</span> px")
         else:
             self.ov.setVisible(False)
-        # cake
+            if mode == M_COMPARE:
+                cmp_txt = " · <span style='color:#a00'>load a mask to compare</span>"
+        # cake (with the mask in use; ÷ T if ticked)
         cake = c["cake"]
-        if self.chk_T.isChecked() and T is not None:
-            # recompute on the T-divided image (fast: binner cached)
+        alt_on = self.cmb_which.currentIndex() == 1 and have_alt
+        if (self.chk_T.isChecked() and T is not None) or alt_on:
             g = c["geo"]
-            B = g["binners"][c["mpath"]]
+            B = self._alt_binner(c) if alt_on else g["binners"][c["mpath"]]
             with np.errstate(all="ignore"):
                 ic = img.astype(np.float64) / g["corr"]
             cake, _ = B.cake(ic)
@@ -479,9 +515,64 @@ class DetectorWindow(QtWidgets.QWidget):
         self.cake.setRect(QtCore.QRectF(e[0], -180, e[-1] - e[0], 360))
         self.hist_c.setLevels(clo, chi_)
         nm = os.path.basename(c["mpath"]) if c["mpath"] else "none found"
+        if have_alt:
+            nm += (f" · loaded: {os.path.basename(self.alt_path)}" + (" (in use)" if alt_on else ""))
         avg = f" · mean of frames {c['lo']}–{c['hi']} ({c['hi'] - c['lo'] + 1})" if c["hi"] > c["lo"] else ""
         self.lbl.setText(f"<b>{c['key']}</b> — frame {c['pos']} (point #{c['pt']}){avg} · mask: {nm}"
-                         + (" · ÷ T" if self.chk_T.isChecked() and T is not None else ""))
+                         + (" · ÷ T" if self.chk_T.isChecked() and T is not None else "") + cmp_txt)
+
+    def active_mask(self):
+        """The mask in use: the header's, or the loaded one (when chosen and loaded)."""
+        c = self.cur
+        if c is None:
+            return None
+        if self.cmb_which.currentIndex() == 1 and self.alt_mask is not None:
+            return self.alt_mask
+        return c["mask"]
+
+    def _ensure_alt(self, shape):
+        """Load the remembered extra mask once (silently skipped if missing or of another shape)."""
+        if self.alt_mask is None and self.alt_path and os.path.isfile(self.alt_path) and not getattr(self, "_alt_tried", False):
+            self._alt_tried = True
+            try:
+                m = amorph2d.read_edf(self.alt_path) != 0
+                if m.shape == tuple(shape):
+                    self.alt_mask = m
+            except Exception:  # noqa: BLE001
+                pass
+
+    def load_mask(self, path: str) -> str:
+        """Load an extra mask (.edf). Returns '' or the reason it was not used."""
+        try:
+            m = amorph2d.read_edf(path) != 0
+        except Exception as e:  # noqa: BLE001
+            return f"cannot read {os.path.basename(path)}: {e}"
+        if self.cur is not None and m.shape != self.cur["img"].shape:
+            return f"{os.path.basename(path)} is {m.shape[0]} × {m.shape[1]}, the detector {self.cur['img'].shape[0]} × {self.cur['img'].shape[1]}"
+        self.alt_mask, self.alt_path = m, path
+        self._alt_tried = True
+        interlog.action("detector image: mask loaded", path, f"{int(m.sum())} pixels")
+        self.cmb_which.setEnabled(True)
+        if self.cmb_mask.currentIndex() == M_OFF:
+            self.cmb_mask.setCurrentIndex(M_COMPARE)
+        self._show()
+        return ""
+
+    def _load_mask_dialog(self):
+        start = os.path.dirname(self.alt_path or (self.cur or {}).get("mpath", "") or "")
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load a mask to compare", start, "EDF masks (*.edf);;All files (*)")
+        if not path:
+            return
+        err = self.load_mask(path)
+        if err:
+            QtWidgets.QMessageBox.warning(self, "Mask", err)
+
+    def _alt_binner(self, c):
+        g = c["geo"]
+        k = "loaded:" + self.alt_path
+        if k not in g["binners"]:
+            g["binners"][k] = amorph2d.Binner(g["q"], g["chi"], ~(c["flag"] | self.alt_mask), nq=1500, nchi=360)
+        return g["binners"][k]
 
     def _clear_rings(self):
         for p, it in self.ring_items:
@@ -567,6 +658,8 @@ class DetectorWindow(QtWidgets.QWidget):
         g = c["geo"]
         qv, chv = float(g["q"][row, col]), float(g["chi"][row, col])
         masked = bool(c["mask"][row, col]) if c["mask"] is not None else False
+        alt = (f"  loaded: {'masked' if self.alt_mask[row, col] else 'unmasked'}"
+               if self.alt_mask is not None and self.alt_mask.shape == img.shape else "")
         T = self._T()
         tv = f"  T {T[row, col]:.3f}" if T is not None and np.isfinite(T[row, col]) else ""
         flag = "  FLAG" if c["flag"][row, col] else ""
@@ -574,7 +667,7 @@ class DetectorWindow(QtWidgets.QWidget):
         cnt = "    flag" if c["flag"][row, col] else (f"{cv:8.0f}" if c["hi"] == c["lo"] else f"{cv:8.1f}")
         self.lbl_hover.setText(f"row {row:4d} col {col:4d}  counts {cnt}"
                                f"  q {qv:7.4f} Å⁻¹  d {2 * np.pi / qv if qv > 0 else 0:7.4f} Å  χ {chv:7.2f}°"
-                               f"  {'masked' if masked else 'unmasked'}{flag}{tv}")
+                               f"  header: {'masked' if masked else 'unmasked'}{alt}{flag}{tv}")
         self.show_q(qv)
 
     def _hover_cake(self, pos):

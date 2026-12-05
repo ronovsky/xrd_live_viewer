@@ -161,6 +161,32 @@ def main():
     check(wait(lambda: dv.cur["pos"] == 5 and dv.slider.value() == 5, 60, app), "linked again: follows the main frame")
     w.set_frame(24)
     wait(lambda: dv.cur["pos"] == 24, 60, app)
+    # a second mask for comparison (the Soller honeycomb mask from calibration/, if present)
+    other = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(folder))), "calibration", "mask_soller_MR.edf")
+    small = os.path.join(tmp, "small.edf")
+    amorph2d.write_edf(small, np.zeros((10, 10), np.uint8))
+    check("is 10 × 10" in dv.load_mask(small) and dv.alt_mask is None, "a mask of another shape is refused")
+    if os.path.isfile(other):
+        check(dv.load_mask(other) == "" and dv.cmb_which.isEnabled(), f"mask loaded: {os.path.basename(other)}")
+        dv.cmb_mask.setCurrentIndex(3)
+        app.processEvents()
+        cc = getattr(dv, "compare_counts", {})
+        hm, am_ = dv.cur["mask"], dv.alt_mask
+        check(dv.ov.isVisible() and cc.get("loaded_only") == int((am_ & ~hm).sum()) and cc.get("header_only") ==
+              int((hm & ~am_).sum()) and "loaded only" in dv.lbl.text(),
+              f"compare: header only {cc.get('header_only')}, loaded only {cc.get('loaded_only')}, both {cc.get('both')}")
+        cake_h = dv.cake.image.copy()
+        dv.cmb_which.setCurrentIndex(1)
+        dv.cmb_mask.setCurrentIndex(2)
+        app.processEvents()
+        check(np.all(dv.img.image[am_] < dv._levels[0]) and dv.active_mask() is am_ and "(in use)" in dv.lbl.text(),
+              "use loaded mask: its pixels hidden")
+        check(not np.array_equal(cake_h, dv.cake.image), "cake recomputed with the loaded mask")
+        dv.cmb_which.setCurrentIndex(0)
+        dv.cmb_mask.setCurrentIndex(1)
+        app.processEvents()
+    else:
+        print("      (no calibration/mask_soller_MR.edf: comparison not tested)")
     # ÷ T after a detector check; artefact rings after the phase-character analysis
     check(not dv.chk_T.isEnabled(), "÷ T unavailable before a detector check")
     aw = w.amorphwin

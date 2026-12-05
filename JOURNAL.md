@@ -4,6 +4,24 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.29.0: detector image: load another mask (.edf) for comparison
+
+**Request.** Load a different mask in .edf format on the detector image for comparison.
+
+**Decisions.** *Load mask…* next to the mask mode; *use* = header mask / loaded mask for the overlay,
+hiding and the cake (the cake's binner for the loaded mask is built once, ≈ 0.5 s, then cached); a fourth
+mode *compare header vs loaded mask*: unmasked frame, red = header only, blue = loaded only, purple = both,
+with pixel counts in the title (first load switches "mask off" to compare). A mask of another size is
+refused with its size. The path is remembered and reloaded on the next frame of the same size. One loaded
+mask at a time (load again to replace it).
+
+**Tests.** detview_test: 10 × 10 EDF refused; `calibration/mask_soller_MR.edf` (the CeO₂ honeycomb mask)
+vs the header's 20261201_mask_no_Soller_MM: header only 18 980, loaded only 2 127 069, both 402 379 px,
+counts equal to the direct comparison; *use loaded* hides exactly its pixels and changes the cake. Full
+suite in `.venv` OK (all 15).
+
+---
+
 ## 2026-12-05 — v0.28.0: detector image: own slider (linked or not) and averaging of RAW frames
 
 **Request.** Average RAW frames in the detector image (D) window and give it a slider that can be linked

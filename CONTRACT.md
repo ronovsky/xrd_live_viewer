@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.28.0** (2026-12-05)
+Version covered: **0.29.0** (2026-12-05)
 
 ---
 
@@ -466,6 +466,12 @@ max(their threshold B10, 15 %) (lines in the cake), **artefact rings** at the su
 detector image or the cake. Rings are traced on 720 rays from the beam centre (within a pixel of the
 exact q). Hover text: row, column, counts, q, d, χ, masked or not, flag, T. Mask: the file in the
 frame's header, found as in B21. Mask, scale, rings and link are remembered.
+*Second mask for comparison:* *Load mask…* reads another EDF mask (refused, with the reason, when its size
+differs from the detector). *use* chooses which mask the red overlay, *hide masked pixels* and the cake use
+(header mask / loaded mask). The fourth mask mode, **compare header vs loaded mask**, shows the frame
+unmasked with header-only pixels red, loaded-only blue and pixels in both purple, and their counts in the
+title; the hover names both masks' state. The loaded mask's path and the choice are remembered (reloaded
+when the window next shows a frame of the same size).
 
 **B12 — Persistence.** Folder, options, enabled phases, q range and window layout are
 stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
@@ -740,6 +746,6 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |
 | Trend series per position and left-out scans B20 (peak fit and Refinement trends: split, positions shown, typed and right-click leave-out, aborted scans, heatmap grid with columns filled per position, two samples) | `python tools/series_test.py <PROCESSED sample folder> <other scan.zip> <profile folder>` |
 | Per-phase min I B10 (lines, heatmap, stick strip, hkl labels, hover follow the phase's threshold; larger of global and per-phase; per phase; kept over Reload and a restart) | `python tools/phasemin_test.py <scan.zip>` |
-| Detector image B22 and artefacts B21 (RAW frame of the shown frame, mask from the header, ring contrast as in the 1D pattern, mask off / overlay / hidden, phase rings within a pixel, cake q linked to the pattern, cursor ring, slider dragged 10→24 ends on 24, own slider linked both ways, RAW averaging −2/+2 = mean of the 5 frames, unlinked own frame and averaging, relinked, ÷ T after a detector check, artefact rings and bands, Artefacts tab, masked gap at 6.51, double-click goes there) | `python tools/detview_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
+| Detector image B22 and artefacts B21 (RAW frame of the shown frame, mask from the header, ring contrast as in the 1D pattern, mask off / overlay / hidden, phase rings within a pixel, cake q linked to the pattern, cursor ring, slider dragged 10→24 ends on 24, own slider linked both ways, RAW averaging −2/+2 = mean of the 5 frames, unlinked own frame and averaging, relinked, second mask: wrong size refused, compare counts, loaded mask hides its pixels and changes the cake, ÷ T after a detector check, artefact rings and bands, Artefacts tab, masked gap at 6.51, double-click goes there) | `python tools/detview_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
 | Phase character B21 (Ti layers as sharp components, Pt catalyst layer nanocrystalline, Ti peak bases crystalline, ionomer halo amorphous, crystalline → amorphous depth profile on the motor axis, frame cursor, detector check: mask found, honeycomb, module-row attenuation, ripple, ring statistics on demand, spottier Ti frame, EDF round trip, CSV, results dropped on another scan) | `python tools/amorph_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
 | Samples and positions B19 (positions from the RAW master, shifted ranges merged, motor tooltips and line under the slider, Pos. / Command columns, samples list, hiding, per-sample *Fit these scans*, peak fit and new-scan hooks, remembered) | `python tools/samples_test.py <PROCESSED sample folder> <other scan.zip>` |
