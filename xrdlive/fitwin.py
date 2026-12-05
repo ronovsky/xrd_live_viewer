@@ -20,6 +20,7 @@ from PySide6.QtCore import Qt
 from . import interlog
 from .compare import PALETTE, FrameFetcher, Pinned, parse_frames, scan_filter, scan_no
 from .peakfit import PeakFit, fit_gaussian
+from .seriesfilter import SeriesFilter, leave_out_menu
 from .widgets import SORT_ROLE, SortTableItem, adjustable_columns, fit_columns, save_columns, thick_edges
 
 MAX_TARGETS = 3000
@@ -159,6 +160,8 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
         gl.addWidget(self.chk_bad, 1, 0, 1, 3)
         gl.addWidget(self.btn_export, 2, 0, 1, 3)
         cl.addWidget(g)
+        self.series_box = SeriesFilter(win, lambda: self._redraw())
+        cl.addWidget(self.series_box)
         hint = QtWidgets.QLabel("Click a point or double-click a row to show that scan and frame.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color:#666")
@@ -493,7 +496,8 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
         t.verticalScrollBar().setValue(sb)
 
     def _series(self):
-        """Group the results into series by frame window: label -> list of (x, Pinned, PeakFit)."""
+        """Group the results into series by frame window (and by sample position / sample, see
+        win.series_group): label -> list of (x, Pinned, PeakFit). Left-out scans are not in any."""
         groups: Dict[str, list] = {}
         for p, src, r in self._rows:
             if p.q is None or not np.isfinite(r.amp):
@@ -503,9 +507,17 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
             no = scan_no(p.key)
             if not no.isdigit():
                 continue
-            lab = f"frame {p.frame}" + (f" (−{p.minus}/+{p.plus})" if p.averaged else "")
+            grp = self.win.series_group(p.key)
+            if grp is None:
+                continue
+            lab = f"frame {p.frame}" + (f" (−{p.minus}/+{p.plus})" if p.averaged else "") + (f" · {grp}" if grp else "")
             groups.setdefault(lab, []).append((int(no), p, r))
         return groups
+
+    def samples_changed(self):
+        """Samples ticked in the scan list, positions or left-out scans changed (any window)."""
+        self.series_box.refresh()
+        self._redraw()
 
     def _redraw(self):
         for plot, it in self.plot_items:
@@ -545,9 +557,12 @@ class FitWindow(QtWidgets.QWidget, FrameFetcher):
     def _tip(x, y, data):
         return f"{data[0]}\nframe {data[1]}\ny = {y:.5g}\n(click to show)"
 
-    def _point_clicked(self, _plot, points, *_):
+    def _point_clicked(self, _plot, points, *ev):
         if len(points):
             key, frame = points[0].data()
+            if ev and hasattr(ev[0], "button") and ev[0].button() == Qt.RightButton:
+                leave_out_menu(self.win, key, self, QtGui.QCursor.pos())
+                return
             self.goto(key, frame)
 
     # ------------------------------------------------------------------ scan fits

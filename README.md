@@ -61,6 +61,7 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Same frames in many scans | Select pins, *Pin in other scans…*, type `101-120` in the filter, Enter, *Pin* |
 | Same frames in every new scan | In that dialog tick *Also pin these frames in every new scan*; the *auto-pin* checkbox in the panel turns it on and off |
 | Samples | The list above the scans has one row per sample folder. Tick the ones to look at (right-click: *Only this sample*); the scan list, *Fit these scans*, automatic fits and pins follow. |
+| Trends per position | In *Peak fit…* and *Trends…*, box *Positions and scans*: tick *one series per sample position* for a curve (and heatmap) per position (P1 = most scans) and tick which positions to show. *leave out scans* (e.g. `4, 54, 60-62`), or right-click a point / heatmap cell → *Leave out scan*. Aborted scans are left out by default. |
 | Motor axis | With a master file, the heatmap has a second y axis on the right: the scanned motor (e.g. h1tz in mm) at each frame; the frame label shows its value too. |
 | Sample positions | Read from the Bliss master file in RAW_DATA (found next to PROCESSED_DATA, or set *RAW data* in *Experiment folder*). Scans at the same position (same scanned motor and range, same h1\*, sa\*, n\*, fty, ftz, fzh) get the same *Pos.*: P1 has the most scans; alignment scans are grey. Hover a sample for its positions. |
 | Scan list columns | *No.* shows the scan number. Drag column edges to resize, drag headers to reorder, click a header to sort, right-click the header to hide/show columns or fit them. The layout is remembered |
@@ -152,6 +153,10 @@ git pull
 
 ```powershell
 .venv\Scripts\python tools\samples_test.py "C:\path\to\PROCESSED_DATA\sample" "C:\path\to\other_scan.zip"
+```
+
+```powershell
+.venv\Scripts\python tools\series_test.py "C:\path\to\PROCESSED_DATA\sample" "C:\path\to\other_scan.zip" "C:\path\to\calibration"
 ```
 
 `tools/simulate_live.py SCAN.zip OUT_DIR` writes frames into `OUT_DIR` one by one,

@@ -224,7 +224,7 @@ class ScanFitView(QtWidgets.QWidget):
 
     def _fill_scans(self):
         data = self.fitter.store.get(self.sid() or "", {})
-        keys = scan_filter(self.ed_filter.text(), sorted(data))
+        keys = [k for k in scan_filter(self.ed_filter.text(), sorted(data)) if self.win.sample_shown(k)]
         cur = self.key() or (self.win.scan.key if self.win.scan is not None else None)
         t = self.table
         t.blockSignals(True)
@@ -251,6 +251,13 @@ class ScanFitView(QtWidgets.QWidget):
         if not self.select_scan(cur) and t.rowCount():
             t.selectRow(0)
         self._scan_changed(keep=True)
+
+    def samples_changed(self):
+        """Samples ticked in the scan list changed: the list shows their scans only."""
+        if self.isVisible():
+            self._fill_scans()
+        else:
+            self._dirty = True
 
     def select_scan(self, key: Optional[str]) -> bool:
         if not key:

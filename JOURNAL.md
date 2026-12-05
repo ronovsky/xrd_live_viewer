@@ -4,6 +4,36 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.21.0: trends and heatmaps per sample position; leave out scans
+
+**Request.** Peak fit and Le Bail / Rietveld trends should reflect alternating positions: with scans
+alternating between positions, one trend / heatmap per position. Scans that crash should be removable
+from the trends by typing them.
+
+**Decisions.**
+- One shared state (main window: split, positions shown, left-out text per sample, aborted on/off) and
+  the same *Positions and scans* box in both windows, so they never disagree; a change redraws both.
+- A series is the position (B19), named with the sample only when several samples are ticked; rare
+  positions (alignment, aborted) start unticked. The scan list's sample ticks always apply.
+- Left-out scans are typed per sample in the scan-filter syntax (ranges and names work), plus a
+  right-click on a point / heatmap cell; aborted scans (Bliss end reason) are left out by default, since
+  their frames do not cover the range.
+- Plots: with several series, colour = series and symbol = phase (colour = phase otherwise, as before).
+  Heatmaps: a grid, parameters × series, x linked. A position's scans are every second (or n-th)
+  column; each scan fills the columns up to halfway to its series' next scan, as the frames already do
+  between sampled frames, and hover / click resolve to the scan that fills the cell.
+- *Refit all these scans* refits what the trends show (left-out scans and hidden samples are not refitted).
+
+**Tests.** series_test (new, sample 06 + another sample): peak fits of 53 scans: one series without the
+aborted scan 4; per position P1 / P2 with exactly those positions' scans; P3 when ticked; "5, 7" left out
+in both windows; one legend entry per series. Le Bail scan fits of scans 1–3, 5–7 (frames 20-40:10, 4
+workers, 43 s): series P1 = 1, 3, 6 and P2 = 5, 7 (P3 = scan 2 unticked); heatmaps a|P1, a|P2, amount|P1,
+amount|P2; P1 columns from scans 1, 1, 3, 3, 6, 6; the cell at scan 4, frame 30 → scan 3; leaving out 3 →
+P1 = 1, 6 and "3" shown in the peak fit window; another sample only → no points; two samples → series
+named with the sample. All other tests OK.
+
+---
+
 ## 2026-12-05 — v0.20.1: scanned motor as a second axis of the heatmap
 
 **Request.** A second y axis next to the heatmap with the motor positions (of the motor that was scanned).

@@ -26,6 +26,7 @@ from PySide6.QtCore import Qt
 
 from . import interlog, refine
 from .compare import PALETTE, parse_frames, scan_filter, scan_no
+from .seriesfilter import SeriesFilter, group_order, leave_out_menu
 from .widgets import SORT_ROLE, SortTableItem, adjustable_columns, fit_columns
 
 GROW_MIN_FRAMES = 5      # a growing scan is refitted once this many new frames are in…
@@ -47,6 +48,7 @@ PARAMS = OrderedDict([
     ("strain_pct", "microstrain (%)"), ("rwp", "Rwp"),
 ])
 PARAMS_ON = ("amount", "a", "size_nm", "rwp")
+SYMBOLS = ("o", "s", "t", "d", "+", "x")
 
 
 def _v(x):
@@ -332,6 +334,8 @@ class TrendWindow(QtWidgets.QWidget):
                                   "series; frames already fitted with the same settings are skipped.")
         gl.addWidget(self.btn_refit, 8, 0, 1, 2)
         cl.addWidget(g)
+        self.series_box = SeriesFilter(self.win, self.redraw)
+        cl.addWidget(self.series_box)
 
         g = QtWidgets.QGroupBox("Plots")
         gl = QtWidgets.QGridLayout(g)
@@ -396,7 +400,9 @@ class TrendWindow(QtWidgets.QWidget):
         self.gw_heat.setBackground("w")
         self.heat_plots: Dict[str, pg.PlotItem] = {}
         self.heat_imgs: Dict[str, tuple] = {}     # param -> (ImageItem, array, x0)
-        self._heat_keys: Dict[int, str] = {}      # scan number -> scan key
+        self._heat_keys: Dict[int, str] = {}      # scan number -> scan key (last matrix)
+        self.heat_keys_by: Dict[str, dict] = {}   # plot key -> {scan number: scan key}
+        self.heat_cols: Dict[str, object] = {}    # plot key -> scan number of each column
         self.gw_heat.scene().sigMouseClicked.connect(self._heat_clicked)
         self.gw_heat.scene().sigMouseMoved.connect(self._heat_moved)
         self.plot_stack = QtWidgets.QStackedWidget()
@@ -534,7 +540,7 @@ class TrendWindow(QtWidgets.QWidget):
             cmb.setCurrentIndex(i if i >= 0 else 0)
             cmb.blockSignals(False)
         # scans for the frame-by-frame mode, newest first; the open scan preselected
-        keys = sorted(data, key=lambda k: (scan_no(k), k), reverse=True)
+        keys = sorted((k for k in data if self.win.sample_shown(k)), key=lambda k: (scan_no(k), k), reverse=True)
         cur = self.cmb_scan.currentText() or (self.win.scan.key if self.win.scan is not None else "")
         self.cmb_scan.blockSignals(True)
         self.cmb_scan.clear()
@@ -560,8 +566,20 @@ class TrendWindow(QtWidgets.QWidget):
         self.spin_am.setEnabled(m in (M_FRAME_AVG, M_MAX_AVG))
         self.spin_ap.setEnabled(m in (M_FRAME_AVG, M_MAX_AVG))
 
+    def samples_changed(self):
+        """Samples ticked in the scan list, positions or left-out scans changed (any window)."""
+        self.series_box.refresh()
+        if self.isVisible():
+            self._setup_changed(keep=True)
+        else:
+            self._dirty = True
+
+    def keys_shown(self) -> List[str]:
+        """Scans of the series that are in the trends (ticked sample, not left out, position shown)."""
+        return [k for k in self.fitter.store.get(self.sid() or "", {}) if self.win.series_group(k) is not None]
+
     def refit_all(self):
-        keys = sorted(self.fitter.store.get(self.sid() or "", {}))
+        keys = sorted(self.keys_shown())
         if keys:
             self.panel.refit_scans(keys)
 
@@ -598,7 +616,8 @@ class TrendWindow(QtWidgets.QWidget):
         return bool(rec.get("n_bad")) or bool(d.get("flags"))
 
     def points(self):
-        """[(x, key, frame, record or None (mean), {phase: {param: (v, e)}}, bad)] for the current choices."""
+        """[(x, key, frame, record or None (mean), {phase: {param: (v, e)}}, bad, series)] for the current
+        choices; series = label of the scan's series ('' if there is one only; see win.series_group)."""
         data = self.fitter.store.get(self.sid() or "", {})
         ref = self.cmb_phase.currentText()
         mode = self.cmb_mode.currentIndex()
@@ -630,11 +649,14 @@ class TrendWindow(QtWidgets.QWidget):
             for fr, rec in sorted((data.get(key) or {}).items()):
                 if hide and self.bad(rec, ref):
                     continue
-                out.append((float(fr), key, fr, rec, vals(rec), self.bad(rec, ref)))
+                out.append((float(fr), key, fr, rec, vals(rec), self.bad(rec, ref), ""))
             return out
         for key, recs in data.items():
             no = scan_no(key)
             if not no.isdigit():
+                continue
+            grp = self.win.series_group(key)
+            if grp is None:
                 continue
             good = [r for r in recs.values() if r.get("ok") and not (hide and self.bad(r, ref))]
             if not good:
@@ -661,9 +683,9 @@ class TrendWindow(QtWidgets.QWidget):
             if not sel:
                 continue   # that frame (window) was not fitted in this scan
             if len(sel) == 1:
-                out.append((float(no), key, centre, sel[0], vals(sel[0]), self.bad(sel[0], ref)))
+                out.append((float(no), key, centre, sel[0], vals(sel[0]), self.bad(sel[0], ref), grp))
             else:
-                out.append((float(no), key, centre, None, mean(sel), any(self.bad(r, ref) for r in sel)))
+                out.append((float(no), key, centre, None, mean(sel), any(self.bad(r, ref) for r in sel), grp))
         out.sort(key=lambda t: t[0])
         return out
 
@@ -690,42 +712,51 @@ class TrendWindow(QtWidgets.QWidget):
             p.setLabel("bottom", ("frame" if self.cmb_mode.currentIndex() == M_ONE else "scan number") if k == last else "")
         cols = {p.name: p.color for p in getattr(self.win, "phases", []) or []}
         names = list(pts[0][4]) if pts else []
-        x = np.array([t[0] for t in pts], float)
-        bad = np.array([t[5] for t in pts], bool)
-        data = [(t[1], t[2]) for t in pts]
-        for j, n in enumerate(names):
-            col = cols.get(n) or PALETTE[j % len(PALETTE)]
-            for k in shown:
-                if k == "rwp" and j > 0:
-                    continue
-                y = np.array([t[4][n][k][0] for t in pts], float)
-                e = np.nan_to_num(np.array([t[4][n][k][1] for t in pts], float), nan=0.0)
-                m = np.isfinite(y)
-                if not m.any():
-                    continue
-                p = self.plots[k]
-                c2 = "#444" if k == "rwp" else col
-                p.addItem(pg.PlotDataItem(x[m], y[m], pen=pg.mkPen(c2, width=0.8)))
-                p.addItem(pg.ErrorBarItem(x=x[m], y=y[m], height=2 * e[m], beam=0.25, pen=pg.mkPen(c2, width=1)))
-                brushes = [pg.mkBrush(None) if b else pg.mkBrush(c2) for b in bad[m]]
-                sc = pg.ScatterPlotItem(x=x[m], y=y[m], data=[d for d, mm in zip(data, m) if mm], size=7,
-                                        pen=pg.mkPen(c2), brush=brushes, hoverable=True, tip=self._tip)
-                sc.sigClicked.connect(self._clicked)
-                p.addItem(sc)
-                if k == shown[0] and k != "rwp":
-                    self.legend.addItem(sc, n)
+        groups = group_order([t[6] for t in pts])
+        many = len(groups) > 1
+        for gi, grp in enumerate(groups):
+            gp = [t for t in pts if t[6] == grp]
+            x = np.array([t[0] for t in gp], float)
+            bad = np.array([t[5] for t in gp], bool)
+            data = [(t[1], t[2]) for t in gp]
+            for j, n in enumerate(names):
+                # several series: colour = series, symbol = phase; one series: colour = phase
+                col = PALETTE[gi % len(PALETTE)] if many else (cols.get(n) or PALETTE[j % len(PALETTE)])
+                sym = SYMBOLS[j % len(SYMBOLS)] if many else "o"
+                for k in shown:
+                    if k == "rwp" and j > 0:
+                        continue
+                    y = np.array([t[4][n][k][0] for t in gp], float)
+                    e = np.nan_to_num(np.array([t[4][n][k][1] for t in gp], float), nan=0.0)
+                    m = np.isfinite(y)
+                    if not m.any():
+                        continue
+                    p = self.plots[k]
+                    c2 = "#444" if (k == "rwp" and not many) else col
+                    p.addItem(pg.PlotDataItem(x[m], y[m], pen=pg.mkPen(c2, width=0.8)))
+                    p.addItem(pg.ErrorBarItem(x=x[m], y=y[m], height=2 * e[m], beam=0.25, pen=pg.mkPen(c2, width=1)))
+                    brushes = [pg.mkBrush(None) if b else pg.mkBrush(c2) for b in bad[m]]
+                    sc = pg.ScatterPlotItem(x=x[m], y=y[m], data=[d for d, mm in zip(data, m) if mm], size=7,
+                                            symbol=sym, pen=pg.mkPen(c2), brush=brushes, hoverable=True, tip=self._tip)
+                    sc.sigClicked.connect(self._clicked)
+                    p.addItem(sc)
+                    if k == shown[0] and k != "rwp":
+                        lab = " ".join(x_ for x_ in (grp, n if (len(names) > 1 or not many) else "") if x_)
+                        self.legend.addItem(sc, lab or n)
         self._fill_table(pts, names)
         n_fr = sum(len(v) for v in self.fitter.store.get(self.sid() or "", {}).values())
         if not self.fitter.busy():
             self.lbl_status.setText(f"{len(pts)} point(s) from {n_fr} fitted frame(s). Hollow = a problem "
                                     "(✖ check or a flag on the phase).")
 
-    def heat_matrix(self, key_param: str):
-        """(values frames × scans, fitted frame of each cell, first scan number) for the chosen phase.
+    def heat_matrix(self, key_param: str, group: Optional[str] = None, fill_x: bool = False):
+        """(values frames × scans, fitted frame of each cell, first scan number, scan number of each
+        column) for the chosen phase and the scans of one series (`group`; None = all shown).
 
         When only some frames were fitted (e.g. every 5th), each fitted frame fills the rows up to halfway
         to its fitted neighbours, so a sampled scan reads as a continuous map; cells outside the fitted
-        frames stay empty (NaN, frame −1)."""
+        frames stay empty (NaN, frame −1). fill_x (one series per position): each scan also fills the
+        columns up to halfway to the next scan of its series (the other positions' scans in between)."""
         data = self.fitter.store.get(self.sid() or "", {})
         ref = self.cmb_phase.currentText()
         hide = self.chk_hide.isChecked()
@@ -735,6 +766,9 @@ class TrendWindow(QtWidgets.QWidget):
             no = scan_no(key)
             if not no.isdigit():
                 continue
+            grp = self.win.series_group(key)
+            if grp is None or (group is not None and grp != group):
+                continue
             self._heat_keys[int(no)] = key
             for fr, r in recs.items():
                 if not r.get("ok") or (hide and self.bad(r, ref)):
@@ -743,7 +777,7 @@ class TrendWindow(QtWidgets.QWidget):
                 if np.isfinite(v):
                     cells.append((int(no), int(fr), v))
         if not cells:
-            return None, None, 0
+            return None, None, 0, None
         nos = [c[0] for c in cells]
         x0, x1 = min(nos), max(nos)
         ny = max(max(c[1] for c in cells) + 1,
@@ -765,20 +799,40 @@ class TrendWindow(QtWidgets.QWidget):
                     hi = min(ny - 1, f + (f - frs[-2]) // 2)
                 arr[lo:hi + 1, c] = v
                 src[lo:hi + 1, c] = f
-        return arr, src, x0
+        colno = np.full(arr.shape[1], -1, int)
+        filled = sorted(cols)
+        for c in filled:
+            colno[c] = x0 + c
+        if fill_x and len(filled) > 1:
+            for i, c in enumerate(filled):
+                lo = c if i == 0 else (filled[i - 1] + c) // 2 + 1
+                hi = c if i == len(filled) - 1 else (c + filled[i + 1]) // 2
+                for cc in range(lo, hi + 1):
+                    if cc != c:
+                        arr[:, cc], src[:, cc], colno[cc] = arr[:, c], src[:, c], colno[c]
+        return arr, src, x0, colno
+
+    def heat_groups(self) -> List[str]:
+        data = self.fitter.store.get(self.sid() or "", {})
+        return group_order([g for g in (self.win.series_group(k) for k in data) if g is not None])
 
     def draw_heatmaps(self):
+        """One heatmap per ticked parameter (rows) and series (columns: positions / samples)."""
         self.gw_heat.clear()
         self.heat_plots, self.heat_imgs = {}, {}
+        self.heat_keys_by, self.heat_cols = {}, {}
         shown = [k for k, c in self.chk_par.items() if c.isChecked()]
         ref = self.cmb_phase.currentText()
         cmap = pg.colormap.get("viridis")
+        groups = self.heat_groups() or [""]
+        split = len(groups) > 1 or bool(self.win.series.get("split"))
         first = None
-        for i, k in enumerate(shown):
-            arr, src, x0 = self.heat_matrix(k)
-            p = self.gw_heat.addPlot(row=i, col=0)
+        for i, (k, grp) in enumerate((k, g) for k in shown for g in groups):
+            pk = k if len(groups) == 1 else f"{k}|{grp}"
+            arr, src, x0, colno = self.heat_matrix(k, grp if (len(groups) > 1 or grp) else None, fill_x=split)
+            p = self.gw_heat.addPlot(row=i // len(groups), col=i % len(groups))
             lab = (self.cmb_amount.currentText() if k == "amount" else PARAMS[k])
-            p.setTitle(f"{ref if k != 'rwp' else ''} {lab}".strip(), size="9pt")
+            p.setTitle(" ".join(x for x in (grp, ref if k != "rwp" else "", lab) if x), size="9pt")
             p.setLabel("left", "frame")
             p.invertY(True)
             p.getAxis("left").setWidth(50)
@@ -787,9 +841,11 @@ class TrendWindow(QtWidgets.QWidget):
             else:
                 p.setXLink(first)
                 p.setYLink(first)
-            if i == len(shown) - 1:
+            if i // len(groups) == len(shown) - 1:
                 p.setLabel("bottom", "scan number")
-            self.heat_plots[k] = p
+            self.heat_plots[pk] = p
+            self.heat_keys_by[pk] = dict(self._heat_keys)
+            self.heat_cols[pk] = colno
             if arr is None:
                 t = pg.TextItem("no values (not refined for this phase, or nothing fitted)", color="#888",
                                 anchor=(0.5, 0.5))
@@ -808,7 +864,7 @@ class TrendWindow(QtWidgets.QWidget):
             p.setYRange(-0.5, arr.shape[0] - 0.5, padding=0)
             bar = pg.ColorBarItem(values=(lo, hi), colorMap=cmap, interactive=True, width=12)
             bar.setImageItem(img, insert_in=p)
-            self.heat_imgs[k] = (img, arr, x0, src)
+            self.heat_imgs[pk] = (img, arr, x0, src)
         if not shown:
             self.gw_heat.addLabel("Tick at least one parameter under Plots.")
 
@@ -817,32 +873,46 @@ class TrendWindow(QtWidgets.QWidget):
             if p.sceneBoundingRect().contains(pos) and k in self.heat_imgs:
                 pt = p.vb.mapSceneToView(pos)
                 img, arr, x0, src = self.heat_imgs[k]
-                no, row = int(round(pt.x())), int(round(pt.y()))
-                if 0 <= row < arr.shape[0] and 0 <= no - x0 < arr.shape[1]:
-                    f = int(src[row, no - x0])
-                    return k, no, (f if f >= 0 else row), arr[row, no - x0]
+                x, row = int(round(pt.x())), int(round(pt.y()))
+                if 0 <= row < arr.shape[0] and 0 <= x - x0 < arr.shape[1]:
+                    c = x - x0
+                    cn = self.heat_cols.get(k)
+                    no = int(cn[c]) if cn is not None and cn[c] >= 0 else x
+                    f = int(src[row, c])
+                    return k, no, (f if f >= 0 else row), arr[row, c]
         return None
 
     def _heat_moved(self, pos):
         hit = self._heat_at(pos)
         if hit is not None:
             k, no, fr, v = hit
-            key = self._heat_keys.get(no, "")
+            key = self.heat_keys_by.get(k, {}).get(no, "")
             self.lbl_status.setText(f"scan {no} ({key}) frame {fr}: " + ("not fitted / hidden" if not np.isfinite(v)
                                                                          else f"{v:.5g}"))
 
     def _heat_clicked(self, ev):
         hit = self._heat_at(ev.scenePos())
-        if hit is not None and np.isfinite(hit[3]) and hit[1] in self._heat_keys:
-            self.goto(self._heat_keys[hit[1]], hit[2])
+        if hit is None:
+            return
+        key = self.heat_keys_by.get(hit[0], {}).get(hit[1])
+        if key is None:
+            return
+        if ev.button() == Qt.RightButton:
+            ev.accept()
+            leave_out_menu(self.win, key, self, QtGui.QCursor.pos())
+        elif np.isfinite(hit[3]):
+            self.goto(key, hit[2])
 
     @staticmethod
     def _tip(x, y, data):
         return f"{data[0]}\nframe {data[1]}\ny = {y:.5g}\n(click to show)"
 
-    def _clicked(self, _plot, points, *_):
+    def _clicked(self, _plot, points, *ev):
         if len(points):
             key, frame = points[0].data()
+            if ev and hasattr(ev[0], "button") and ev[0].button() == Qt.RightButton:
+                leave_out_menu(self.win, key, self, QtGui.QCursor.pos())
+                return
             self.goto(key, frame)
 
     def open_fits(self, key=None, frame=None):
@@ -863,7 +933,7 @@ class TrendWindow(QtWidgets.QWidget):
             w.open_scan(key)
 
     def _fill_table(self, pts, names):
-        cols = ["Scan", "No.", "Frame", "Rwp", "Problems"]
+        cols = ["Scan", "No.", "Series", "Frame", "Rwp", "Problems"]
         for n in names:
             cols += [f"{n} {self.cmb_amount.currentText()}", f"{n} a", f"{n} c", f"{n} size (nm)", f"{n} strain (%)"]
         t = self.table
@@ -871,10 +941,11 @@ class TrendWindow(QtWidgets.QWidget):
         t.setColumnCount(len(cols))
         t.setHorizontalHeaderLabels(cols)
         t.setRowCount(len(pts))
-        for i, (x, key, fr, rec, v, bad) in enumerate(pts):
+        for i, (x, key, fr, rec, v, bad, *rest) in enumerate(pts):
             no = scan_no(key)
             probs = "; ".join((rec or {}).get("problems") or []) if rec else ("mean of frames around" + (" (some flagged)" if bad else ""))
-            row = [(key, None), (no, float(no) if no.isdigit() else None), (str(fr), fr),
+            row = [(key, None), (no, float(no) if no.isdigit() else None), ((rest[0] if rest else "") or "", None),
+                   (str(fr), fr),
                    (f"{v[names[0]]['rwp'][0]:.4f}" if names and np.isfinite(v[names[0]]["rwp"][0]) else "",
                     v[names[0]]["rwp"][0] if names else None), (probs, None)]
             for n in names:

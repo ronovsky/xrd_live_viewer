@@ -319,6 +319,21 @@ numbers labelled with its value). Without motor values per point (title only: an
 `linspace(start, stop, intervals + 1)`) or for scans without a master the axis is hidden. The frame label
 and the heatmap hover text add the motor value ("h1tz −3.5780").
 
+**B20 — Trend series per position; left-out scans** (peak fit window B16 and Refinement trends R16; the
+same state in both, `series`, remembered). A *Positions and scans* box in each window:
+*one series per sample position* — scans form a series per position (B19; "P1", "P2"; with several samples
+ticked "<sample> P1"; without position information "P?"); a list of the positions of the ticked samples
+(which to show; rare positions start unticked; used when split); *leave out scans* (numbers / ranges /
+name parts as in the scan filter, stored per sample; with several samples ticked the typed text is set
+for each); *leave out aborted scans* (end reason ≠ SUCCESS; default on). Right-click a trend point or a
+heatmap cell: *Leave out scan N*. Scans of samples not ticked in the scan list are never in a series.
+Peak fit: a series per frame window and position ("frame 30 · P1"). Refinement trends: a curve per
+position (and phase: with several series the colour is the series and the symbol the phase), a *Series*
+column in the table; heatmaps one per parameter (rows) and series (columns), x linked; with series split
+each scan also fills the columns up to halfway to the next scan of its series (the other positions'
+scans in between). *Refit all these scans* takes the scans shown. The scan fit browser (R17) lists the
+ticked samples' scans.
+
 **B12 — Persistence.** Folder, options, enabled phases, q range and window layout are
 stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
 
@@ -580,4 +595,5 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 | Interaction log B18 (all four streams, no hover, session folder, earlier sessions gzipped, end line, cost per line, switching off / on in the GUI) | `python tools/log_test.py <scan.zip>` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |
+| Trend series per position and left-out scans B20 (peak fit and Refinement trends: split, positions shown, typed and right-click leave-out, aborted scans, heatmap grid with columns filled per position, two samples) | `python tools/series_test.py <PROCESSED sample folder> <other scan.zip> <profile folder>` |
 | Samples and positions B19 (positions from the RAW master, Pos. / Command columns, samples list, hiding, per-sample *Fit these scans*, peak fit and new-scan hooks, remembered) | `python tools/samples_test.py <PROCESSED sample folder> <other scan.zip>` |

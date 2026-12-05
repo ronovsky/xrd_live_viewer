@@ -19,7 +19,8 @@ from . import phases as ph
 from . import processing as proc
 from . import samples as smp
 from . import scanio
-from .compare import ComparePanel, scan_no
+from .compare import ComparePanel, scan_filter, scan_no
+from .seriesfilter import series_label
 from .motoraxis import MotorAxis
 from .refine_panel import RefinePanel
 from .fitwin import FitWindow
@@ -235,6 +236,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sources: Dict[str, scanio.ScanSource] = {}
         self.structure: Dict[str, dict] = {}   # sample -> datasets, positions (samples.build_structure)
         self.samples_off: set = set()          # samples not shown (new samples are shown)
+        # trend series (both trend windows): one per position, positions shown, scans left out per sample
+        self.series: dict = dict(split=False, pos_on={}, skip={}, skip_aborted=True)
+        self._skip_cache: dict = {}
         self.current_key: Optional[str] = None
         self.scan: Optional[scanio.Scan] = None
         self.frame = 0
@@ -705,6 +709,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.samples_off = set(json.loads(s.value("samples_off", "[]", str)))
         except Exception:
             self.samples_off = set()
+        try:
+            self.series.update(json.loads(s.value("series", "{}", str)) or {})
+        except Exception:
+            pass
         if s.value("norm") is not None:
             self.cmb_bg.setCurrentIndex(int(s.value("bgmode", 0)))
             self.cmb_norm.setCurrentIndex(int(s.value("norm", 0)))
@@ -744,6 +752,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if s.value("split") is not None:
             self.split.restoreState(s.value("split"))
         self.stack.restore()
+        self._notify_samples()   # series boxes of the trend windows show the restored state
 
     def _save_settings(self):
         s = self.settings
@@ -755,6 +764,7 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("raw_dirs", self.ed_raw.text())
         s.setValue("motors", self.ed_motors.text())
         s.setValue("samples_off", json.dumps(sorted(self.samples_off)))
+        s.setValue("series", json.dumps(self.series))
         s.setValue("bgmode", self.cmb_bg.currentIndex())
         s.setValue("norm", self.cmb_norm.currentIndex())
         s.setValue("pk0", self.spin_pk0.value())
@@ -1073,6 +1083,76 @@ class MainWindow(QtWidgets.QMainWindow):
         self.samples_off = allnames - set(names)
         self._fill_samples()
         self._apply_structure()
+        self._notify_samples()
+
+    # ------------------------------------------------------------------ trend series (positions, left-out scans)
+    def scan_number(self, key: str):
+        return smp.parse_key(key)[2]
+
+    def skip_text(self, sample: str) -> str:
+        return (self.series.get("skip") or {}).get(sample, "")
+
+    def set_skip_text(self, sample: str, text: str):
+        d = self.series.setdefault("skip", {})
+        if text.strip():
+            d[sample] = text.strip()
+        else:
+            d.pop(sample, None)
+
+    def add_skip(self, key: str):
+        s, no = self.sample_of(key), self.scan_number(key)
+        cur = self.skip_text(s)
+        self.set_skip_text(s, f"{cur}, {no}" if cur else str(no))
+        interlog.action("leave out scan", key)
+        self.series_changed()
+
+    def is_excluded(self, key: str) -> bool:
+        """Left out of trends: typed in 'leave out scans' for its sample, or aborted (if that is on)."""
+        txt = self.skip_text(self.sample_of(key))
+        if txt:
+            ck = (txt, key)
+            if ck not in self._skip_cache:
+                if len(self._skip_cache) > 20000:
+                    self._skip_cache.clear()
+                self._skip_cache[ck] = bool(scan_filter(txt, [key]))
+            if self._skip_cache[ck]:
+                return True
+        if self.series.get("skip_aborted", True):
+            er = self.scan_info(key).get("end_reason", "")
+            if er and er != "SUCCESS":
+                return True
+        return False
+
+    def position_rows(self):
+        """[(key, text, shown, rare)] for the positions of the ticked samples (for the series boxes)."""
+        rows = []
+        shown = self.shown_samples()
+        multi = len(shown) > 1
+        for s in shown:
+            for p in (self.structure.get(s) or {}).get("positions") or []:
+                k = f"{s}|{p['label']}"
+                on = (self.series.get("pos_on") or {}).get(k, not p["rare"])
+                rows.append((k, (f"{s}: " if multi else "") + f"{p['id']} · {p['n']} scans · {p['label']}",
+                             on, p["rare"]))
+        return rows
+
+    def series_group(self, key: str) -> Optional[str]:
+        """Series label of a scan in the trends ('' = the only series, 'P1', '<sample> P2', …), or None
+        when it is not shown (sample not ticked, left out, or its position unticked)."""
+        if not self.sample_shown(key) or self.is_excluded(key):
+            return None
+        multi = len(self.shown_samples()) > 1
+        s = self.sample_of(key)
+        if not self.series.get("split"):
+            return series_label(s, None, multi)
+        p = self.position_of(key)
+        if p is None:
+            return series_label(s, "P?", multi)
+        if not (self.series.get("pos_on") or {}).get(f"{s}|{p['label']}", not p["rare"]):
+            return None
+        return series_label(s, p["id"], multi)
+
+    def series_changed(self, origin=None):
         self._notify_samples()
 
     def _notify_samples(self):
