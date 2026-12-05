@@ -454,6 +454,137 @@ def test_sample_structure_reports_why_no_positions():
     assert not st["positions"] and "h5py is not installed" in st["errors"][0] and "install.bat" in st["errors"][0]
 
 
+# ------------------------------------------------------------------ phase character (amorph, amorph2d)
+def _g(q, q0, fwhm, a):
+    s = fwhm / 2.3548
+    return a * np.exp(-0.5 * ((q - q0) / s) ** 2)
+
+
+def test_width_split_sorts_by_width():
+    from xrdlive import amorph as am
+    q = np.arange(0.2, 14.0, 0.005)
+    bg = 200 + 5 * q
+    narrow, nano, halo = _g(q, 3.0, 0.025, 3000), _g(q, 5.0, 0.15, 400), _g(q, 1.6, 1.0, 600)
+    P = am.width_split(q, bg + narrow + nano + halo)
+    assert np.allclose(sum(P[k] for k in am.PARTS), P["total"])
+    area = lambda y, a, b: np.trapezoid(y[(q > a) & (q < b)], q[(q > a) & (q < b)])  # noqa: E731
+    assert abs(area(P["sharp"], 2.9, 3.1) / area(narrow, 2.9, 3.1) - 1) < 0.15      # the Bragg peak is sharp
+    assert area(P["sharp"], 4.5, 5.5) < 0.2 * area(nano, 4.5, 5.5)                    # the nano peak is not
+    assert area(P["nano"], 4.5, 5.5) > 0.6 * area(nano, 4.5, 5.5)
+    assert area(P["halo"] + P["nano"], 0.6, 2.6) > 0.7 * area(halo, 0.6, 2.6)         # the halo is broad
+    assert area(P["sharp"], 0.6, 2.6) < 0.05 * area(halo, 0.6, 2.6)                   # not shaved into sharp
+
+
+def test_nmf_recovers_two_layers():
+    from xrdlive import amorph as am
+    q = np.arange(0.5, 10, 0.01)
+    A, B = _g(q, 2.0, 0.05, 1) + _g(q, 4.0, 0.05, 0.5), _g(q, 3.0, 0.05, 1) + _g(q, 6.0, 0.05, 0.7)
+    z = np.linspace(0, 1, 30)
+    wa, wb = np.clip(1 - 2 * z, 0, None), np.clip(2 * z - 0.6, 0, None)
+    X = np.outer(wa, A) + np.outer(wb, B)
+    W, H, r = am.nmf(X, 2)
+    assert r < 1e-3
+    cc = [max(np.corrcoef(h, A)[0, 1], np.corrcoef(h, B)[0, 1]) for h in H]
+    assert min(cc) > 0.999
+    assert np.argmax(W[:, 0]) < np.argmax(W[:, 1])           # ordered by where they peak
+
+
+def test_match_phases_finds_stretched_pt():
+    from xrdlive import amorph as am
+    phs = {p.name: p for p in ph.load_phases(qmax=12)}
+    q = np.arange(0.5, 12, 0.005)
+    comp = am.stick_curve(q, phs["Pt"].q * 1.012, phs["Pt"].rel, 0.012)
+    m = am.match_phases(q, comp, list(phs.values()), top=3)
+    assert m[0].name == "Pt" and abs(m[0].stretch - 1.012) < 0.0015 and m[0].score > 0.95
+    assert not m[0].polymer and phs["Nafion (PFSA)"].polymer and phs["PE"].polymer
+
+
+def test_classify_mixed_and_dominant():
+    from xrdlive import amorph as am
+    sh = {"crystalline": np.array([0.6, 0.3, 0.05]), "nanocrystalline": np.array([0.1, 0.25, 0.05]),
+          "amorphous": np.array([0.1, 0.05, 0.5])}
+    lab, dom = am.classify(sh, 0.15)
+    assert lab == ["crystalline", "mixed: crystalline + nanocrystalline", "amorphous"]
+    assert abs(dom[0] - 0.75) < 1e-9
+
+
+def test_geometry_matches_simple_case():
+    from xrdlive.amorph2d import Geometry
+    g = Geometry(0.5, 0.0300, 0.0300, 0.0, 0.0, 0.0, 1.0e-11, 1e-4, 1e-4, (600, 600))
+    q, chi, tth, corr = g.arrays()
+    i, j = 299, 499                                    # pixel centre 0.05 m right of the poni (0.03 m)
+    r = np.hypot((i + 0.5) * 1e-4 - 0.03, (j + 0.5) * 1e-4 - 0.03)
+    t = np.arctan(r / 0.5)
+    assert abs(tth[i, j] - t) < 1e-6
+    assert abs(q[i, j] - 4e-10 * np.pi / 1e-11 * np.sin(t / 2)) < 1e-4
+    br, bc = g.beam_pixel()
+    assert abs(br - 299.5) < 1e-9 and abs(bc - 299.5) < 1e-9
+
+
+def test_edf_roundtrip_and_mask_lookup():
+    from xrdlive import amorph2d as a2
+    d = tempfile.mkdtemp()
+    m = np.zeros((7, 11), np.uint8)
+    m[2, 3] = m[6, 10] = 1
+    os.makedirs(os.path.join(d, "calibration"))
+    p = os.path.join(d, "calibration", "mask_x.edf")
+    a2.write_edf(p, m)
+    assert np.array_equal(a2.read_edf(p), m)
+    scan = os.path.join(d, "PROCESSED_DATA", "s", "s_0001", "export", "s_0001_0001_p4_lima1.zip")
+    os.makedirs(os.path.dirname(scan))
+    found = a2.find_mask("fabio:///data/visitor/x/PROCESSED_DATA/calibration/mask_x.edf", scan)
+    assert found and os.path.samefile(found, p)
+    assert a2.find_mask("fabio:///nowhere/other.edf", scan) is None
+    assert a2.detector_name("06_x_0001_0042_p4_lima1") == "p4_lima1"
+
+
+def test_ring_median_is_exact():
+    from xrdlive.amorph2d import Binner
+    rng = np.random.default_rng(1)
+    q = rng.uniform(0, 10, (50, 60)).astype(np.float32)
+    chi = rng.uniform(-180, 180, (50, 60)).astype(np.float32)
+    valid = rng.random((50, 60)) > 0.1
+    img = rng.normal(100, 20, (50, 60))
+    B = Binner(q, chi, valid, (0, 10), nq=8, nchi=12)
+    med = B.ring_median(img)
+    for k in range(8):
+        sel = valid & (q >= B.edges[k]) & ((q < B.edges[k + 1]) if k < 7 else (q <= B.edges[k + 1]))
+        assert abs(med[k] - np.median(img[sel])) < 1e-6 * abs(med[k])
+
+
+def test_detector_check_finds_honeycomb_and_attenuation():
+    from xrdlive import amorph2d as a2
+    n1, n2 = 300, 640       # wide: the bottom (reference) band reaches the q of the top band
+    g = a2.Geometry(0.3, 0.0285, 0.032, 0.0, 0.0, 0.0, 1.0e-11, 1e-4, 1e-4, (n1, n2))   # beam near the bottom row
+    q, chi, tth, corr = g.arrays()
+    mask = np.zeros((n1, n2), np.uint8)
+    for r0 in (95, 195):                          # module gaps → bands 0–95, 100–195, 200–300
+        mask[r0:r0 + 5] = 1
+    yy, xx = np.mgrid[0:n1, 0:n2]
+    honey = 1 + 0.3 * np.cos(2 * np.pi * xx / 12) * np.cos(2 * np.pi * yy / 12)
+    att = np.where(yy < 200, 0.5, 1.0)            # upper bands shadowed
+    rng = np.random.default_rng(3)
+    frames = {}
+    for i in range(6):                            # an isotropic sample changing from frame to frame
+        Iq = 1000 * (1 + 0.5 * np.sin(q * (2 + i)) ** 2) + 300
+        frames[i] = rng.poisson(Iq * corr * honey * att).astype(np.uint32)
+    frames[2][150, 330] = 10 ** 6                 # one hot pixel in most frames
+    for i in (0, 1, 3, 4, 5):
+        frames[i][150, 330] = 10 ** 6
+        frames[i][160, 300] = 0                   # dead
+    frames[2][160, 300] = 0
+    r = a2.check(frames, g, mask, "m.edf", stats_frames=[0])
+    assert [b for b in r.bands] == [(0, 95), (100, 195), (200, 300)] and r.ref_bands == [2]
+    assert abs(r.band_T[0] - 0.5) < 0.05 and abs(r.band_T[1] - 0.5) < 0.05 and abs(r.band_T[2] - 1) < 0.02
+    assert r.honeycomb_rms > 0.1
+    assert r.hot[150, 330] and r.hot.sum() < 5
+    assert r.cold[160, 300] and r.cold.sum() < 5
+    fs = r.frame_stats[0]
+    assert np.nanmedian(fs.spotty) < 0.05          # isotropic: not spotty once T is divided out
+    flat = {i: rng.poisson(1000 * corr * att).astype(np.uint32) for i in range(4)}
+    assert a2.check(flat, g, mask).honeycomb_rms < 0.06
+
+
 if __name__ == "__main__":
     n = 0
     for k, f in list(globals().items()):

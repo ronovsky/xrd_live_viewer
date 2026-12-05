@@ -65,6 +65,7 @@ Several folders can be given separated by `;`, and a single `.zip` also works.
 | Motor axis | With a master file, the heatmap has a second y axis on the right: the scanned motor (e.g. h1tz in mm) at each frame; the frame label shows its value too. |
 | Sample positions | Read from the Bliss master file in RAW_DATA (found next to PROCESSED_DATA, or set *RAW data* in *Experiment folder*). Scans at the same position (same scanned motor and range, same h1\*, sa\*, n\*, fty, ftz, fzh) get the same *Pos.*: P1 has the most scans; alignment scans are grey. Hover a sample for its positions. |
 | Scan list columns | *No.* shows the scan number. Drag column edges to resize, drag headers to reorder, click a header to sort, right-click the header to hide/show columns or fit them. The layout is remembered |
+| Crystalline / amorphous along a scan | *Phase character…* (or A) on the open scan: the crystalline, nanocrystalline and amorphous shares of every frame against the scanned motor (a depth profile), the components found across the scan with their best phases, the current frame split by peak width. *Detector check* reads RAW frames through the master: Soller honeycomb, attenuation of the upper module rows, the ripple it leaves in 1D, hot / dead pixels (*Save mask + candidates…*), spottiness and texture of the rings. *Export CSV…* |
 | Peak FWHM / amplitude vs scan | *Peak fit…* (or F) opens the analysis window. Set the q range (type it, drag the orange region, or *= view*), the number of end points averaged for the linear background, then tick *fit all pinned frames* and/or give frames (e.g. `15`, average −2/+3) and scans (`101-120`) and press *Fit these scans*. Tick *fit every new scan automatically* to keep it running. Amplitude, FWHM and centre are plotted against scan number with error bars; click a point to open that frame; *Export table…* |
 | Pins after a restart | The pinned frames are remembered. At the next start the viewer asks whether to load them again (*Load* / *Not now*); *Not now* keeps them for the right-click menu of the pin list |
 | Colour scale | drag the levels in the histogram to the right of the heatmap |
@@ -150,6 +151,10 @@ git pull
 
 ```powershell
 .venv\Scripts\python tools\samples_test.py "C:\path\to\PROCESSED_DATA\sample" "C:\path\to\other_scan.zip"
+```
+
+```powershell
+.venv\Scripts\python tools\amorph_test.py "C:\path\to\PROCESSED_DATA\06_electrolyzer_Pt_and_Ir_120kV"
 ```
 
 ```powershell

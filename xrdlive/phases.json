@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_format": "cell = [a, b, c, alpha, beta, gamma] (Å, deg). atoms = [element, x, y, z, occupancy, B(Å^2)], listed as the full set of positions that centering does NOT generate. centering = P/I/F/C. Alternatively give 'sticks' = [{d (Å), I, hkl}]. Edit and press 'Reload phases' in the viewer. For refinement (rietx) each crystalline phase also has space_group (H-M, ':1' = origin choice 1) and asym = asymmetric unit [element, x, y, z, occ, B]; keep atoms and asym consistent.",
+  "_format": "cell = [a, b, c, alpha, beta, gamma] (Å, deg). atoms = [element, x, y, z, occupancy, B(Å^2)], listed as the full set of positions that centering does NOT generate. centering = P/I/F/C. Alternatively give 'sticks' = [{d (Å), I, hkl}]. 'polymer': true marks a weakly ordered phase (sticks-only phases count as polymer): the amorphous/crystalline window then does not call a component matching it nanocrystalline. Edit and press 'Reload phases' in the viewer. For refinement (rietx) each crystalline phase also has space_group (H-M, ':1' = origin choice 1) and asym = asymmetric unit [element, x, y, z, occ, B]; keep atoms and asym consistent.",
   "phases": [
     {
       "name": "CeO2",
@@ -244,6 +244,7 @@
       "name": "PE",
       "color": "#4d4d4d",
       "enabled": false,
+      "polymer": true,
       "description": "Polyethylene, orthorhombic Pnam a 7.40, b 4.93, c 2.54 Å (Bunn); C only (H ignored), large B for a semicrystalline polymer.",
       "cell": [7.4, 4.93, 2.54, 90, 90, 90],
       "centering": "P",

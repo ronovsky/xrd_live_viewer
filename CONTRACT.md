@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.13.0** (2026-12-04)
+Version covered: **0.25.0** (2026-12-05)
 
 ---
 
@@ -29,7 +29,8 @@ in PEM-electrolyser MEAs.
 | Containers | Frames may be loose in a folder **or** inside a `.zip` (as delivered, e.g. `02_ex_situ_MEAs_0001_0160_p4_lima1.zip`). A zip may hold several scans. |
 | Folder | One or more root folders (`;`-separated) searched down to *depth* subfolder levels (default 4). A `.zip` path may be given directly instead of a folder. |
 | Masked bins | Intensity ≤ 0 (pyFAI dummy) is treated as missing and linearly interpolated **for display**. Raw data are never modified on disk. |
-| Phase DB | `xrdlive/phases.json` (or `--phases FILE`): lattice + atoms, or explicit d-spacing sticks. |
+| Phase DB | `xrdlive/phases.json` (or `--phases FILE`): lattice + atoms, or explicit d-spacing sticks. `"polymer": true` (and every sticks-only phase) marks a weakly ordered phase (B21). |
+| RAW frames (B21 only) | Bliss master in RAW_DATA (B19) with `N.1/measurement/<detector>`; compressed Pilatus4 data need `hdf5plugin`. |
 
 ## 3. Behaviour
 
@@ -354,6 +355,65 @@ each scan also fills the columns up to halfway to the next scan of its series (t
 scans in between). *Refit all these scans* takes the scans shown. The scan fit browser (R17) lists the
 ticked samples' scans.
 
+**B21 — Phase character: crystalline / nanocrystalline / amorphous** (*Phase character…*, key A;
+`xrdlive/amorph.py`, `amorph2d.py`, window `amorphwin.py`). Qualitative flags and semi-quantitative
+trends along the open scan (a depth profile through the MEA), plus a detector check from the RAW frames.
+Both run in a worker thread; results belong to one scan (dropped when another scan opens; with *again
+when the scan changes or grows* the 1D part reruns for new frames). Opening the window analyses the open
+scan once.
+*Width split (per frame, 1D):* nested SNIP backgrounds with half-windows w₁ < w₂ < w₃ (default 0.035,
+0.2, 1.5 Å⁻¹) split I(q) ≤ 14 Å⁻¹ into **sharp** (I − B₁: Bragg peaks), **medium** (B₁ − B₂: nanocrystalline
+peaks *and* narrow halos), **broad** (B₂ − B₃: halos) and **background** (B₃), which add up to I. B₁ is taken
+on I divided by a Gaussian-smoothed copy (σ 0.12 Å⁻¹) and multiplied back, so a strong halo is not shaved
+into "sharp". Shares are integrals over a q range (default 0.5–12 Å⁻¹). Width alone cannot separate a 3 nm
+Pt peak (FWHM ≈ 0.19 Å⁻¹) from a narrow ionomer halo (≈ 0.35 Å⁻¹): the medium part holds both.
+*Components (across the scan):* non-negative matrix factorisation (Lee–Seung, deterministic SVD start) of
+the sharp part (k sharp, default 5) and of medium + broad (k broad, default 5): points that rise and fall
+together along the scan form one component with a depth profile. Each component is compared with every
+phase of `phases.json`: Pearson correlation of square roots against Gaussian-broadened sticks, best over a
+q stretch 0.97–1.03 (parallax / displacement) and, for broad components, σ 0.02–0.1 Å⁻¹; q 1–10 (sharp) or
+1.5–10 Å⁻¹ (broad). Broad components also list the positions of their maxima (halos have no sticks).
+*Roles and classes:* a sharp component is *crystalline* when its best phase is crystalline with score
+≥ 0.6, else *sharp, unassigned* (can be the Soller ripple on a strong halo, see below). A broad component
+is matched again against crystalline phases only (not sticks-only phases nor `"polymer": true`) in
+q 2–10 Å⁻¹; with score ≥ *nano if match ≥* (default 0.7) it is *crystalline (peak bases)* when that phase
+also has a crystalline sharp component, else *nanocrystalline*; otherwise *amorphous*. Per frame:
+crystalline = sharp share + broad share × (peak-bases components' part of the broad NMF model);
+nanocrystalline and amorphous likewise. The flag is the dominant class, or "mixed: a + b" when the top two
+are within 0.15 (as shares of the three). Phases that always occur together (catalyst particles and
+ionomer) form one component and take its role.
+*Window:* tab *Profile* (the three classes, the width shares dotted, component amounts, the 2D ring indices
+— all against the scanned motor from the master, else the frame — with a cursor at the current frame);
+*Frame* (the current frame with the cumulative parts); *Components* (patterns and a table: part, role,
+where it peaks, best and second match with score and q stretch, best crystalline match, maxima); text with
+the current frame's class and shares; *Export CSV…* (per frame: class, shares, width parts, component
+amounts, ring indices; components; detector check).
+*Detector check (2D, "Detector check"):* reads *frames* (default 9, spread over the scan, + the current one)
+through the Bliss master (`N.1/measurement/<detector>`, external links to the lima files; needs h5py and
+hdf5plugin for the compressed Pilatus4 data). Geometry from the frame's pyFAI header (poni, regular pixel
+grid, rotations as pyFAI; agrees with pyFAI to < 3·10⁻⁶ Å⁻¹), solid angle and polarisation (0.97) as pyFAI.
+Mask: the file named in the header, looked for in the *mask folder*, next to the scan and in
+`calibration/` folders of PROCESSED_DATA and up to five parents; flagged pixel values (≥ 2³¹) are masked
+too. Module rows are the runs of image rows between (≥ 80 %) masked gap rows; the reference is the row
+holding the beam centre (*reference rows*: that many, going up), the part not shadowed by the stack's
+current collectors and end plates. Transmission map T = per pixel the 30 % quantile over the frames of
+(pixel ÷ median of its q ring in the reference rows), renormalised to a reference ring median of 1;
+sample features change from frame to frame and drop out, while the Soller honeycomb, the attenuation of
+the upper rows, flat-field errors and bad pixels stay (the attenuation also depends on where along the
+beam a layer scatters, so T is an average). Reported: honeycomb = rms of T ÷ its 41-px box mean − 1 within
+each module row ("present" above 0.08); the **1D imprint** = ring mean of T (what an isotropic 1D signal is
+multiplied by), its slow part (σ 0.3 Å⁻¹) and the ripple rms in 1–12 Å⁻¹ (rings with < 500 pixels left
+out); median T per module row (overall and in 14 q bins; rows whose q the reference rows do not reach are
+"—"); azimuthal coverage and the reference rows' share of each ring; hot pixels (T > 3 × its 5 × 5 median)
+and dead pixels (zero in every frame while the neighbourhood counts ≥ 5); the map with them marked.
+*Save mask + candidates…* writes the header's mask OR the candidates as a new EDF. The imprint is a
+diagnostic, not a correction (textured rings and the line-source geometry make it sample-dependent).
+*Rings (2D, per frame, on the image ÷ T):* per q bin of a 1200 × 360 cake, spottiness = short-range
+scatter around the ring beyond Poisson (robust, after a 31-bin running median) ÷ ring median, texture =
+spread of that running median ÷ ring median; per frame a spot index and a texture index = their medians
+over the frame's Bragg rings (ring median > 1.2 × its SNIP background). Computed for the frames read by the
+check; *Rings of current frame* adds the current frame.
+
 **B12 — Persistence.** Folder, options, enabled phases, q range and window layout are
 stored with `QSettings` (Windows registry, `HKCU\Software\MA7305\xrdlive`).
 
@@ -614,7 +674,7 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 
 | Check | Command |
 |---|---|
-| Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM, peak normalization, Gaussian peak fit B16, scan-number sort) | `python tests/test_core.py` or `python -m pytest -q` |
+| Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM, peak normalization, Gaussian peak fit B16, scan-number sort, width split / NMF / stick matching / classes / geometry / EDF / ring median / detector check B21) | `python tests/test_core.py` or `python -m pytest -q` |
 | Calibration and Le Bail (R3, R5, R6), with rietx | `.venv\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
 | Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans, slider on its own line, pins of the last session: prompt, Load, Not now) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
@@ -625,4 +685,5 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |
 | Trend series per position and left-out scans B20 (peak fit and Refinement trends: split, positions shown, typed and right-click leave-out, aborted scans, heatmap grid with columns filled per position, two samples) | `python tools/series_test.py <PROCESSED sample folder> <other scan.zip> <profile folder>` |
+| Phase character B21 (Ti layers as sharp components, Pt catalyst layer nanocrystalline, Ti peak bases crystalline, ionomer halo amorphous, crystalline → amorphous depth profile on the motor axis, frame cursor, detector check: mask found, honeycomb, module-row attenuation, ripple, ring statistics on demand, spottier Ti frame, EDF round trip, CSV, results dropped on another scan) | `python tools/amorph_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
 | Samples and positions B19 (positions from the RAW master, shifted ranges merged, motor tooltips and line under the slider, Pos. / Command columns, samples list, hiding, per-sample *Fit these scans*, peak fit and new-scan hooks, remembered) | `python tools/samples_test.py <PROCESSED sample folder> <other scan.zip>` |

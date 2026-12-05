@@ -68,6 +68,7 @@ class Phase:
     enabled: bool
     description: str = ""
     reflections: List[Reflection] = field(default_factory=list)
+    polymer: bool = False    # sticks-only or marked "polymer": weakly ordered (not a crystalline reference)
 
     @property
     def q(self) -> np.ndarray:
@@ -157,5 +158,5 @@ def load_phases(path: Optional[str] = None, qmax: float = 20.0) -> List[Phase]:
                 cell = [cell[0]] * 3 + [90, 90, 90]
             refl = compute_reflections(cell, p["atoms"], p.get("centering", "P"), qmax)
         phases.append(Phase(p["name"], p.get("color", "#444444"), bool(p.get("enabled", False)),
-                            p.get("description", ""), refl))
+                            p.get("description", ""), refl, bool(p.get("polymer", "sticks" in p))))
     return phases

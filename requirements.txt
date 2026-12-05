@@ -4,6 +4,8 @@ PySide6>=6.5
 pyqtgraph>=0.13.3
 # sample positions from the Bliss master files
 h5py>=3.8
+# compressed RAW detector frames (bitshuffle / LZ4) for the detector check of the phase-character window
+hdf5plugin>=4.0
 # Le Bail / Rietveld fits
 rietx>=1.13
 scipy>=1.11

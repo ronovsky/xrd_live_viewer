@@ -25,6 +25,7 @@ from .seriesfilter import series_label
 from .motoraxis import MotorAxis
 from .refine_panel import RefinePanel
 from .fitwin import FitWindow
+from .amorphwin import AmorphWindow
 from .widgets import (SORT_ROLE, Section, SectionStack, SortTreeItem, adjustable_columns, fit_columns,
                       save_columns, thick_edges)
 
@@ -565,6 +566,12 @@ class MainWindow(QtWidgets.QMainWindow):
                                    "in pinned frames or in chosen frames of many scans, also automatically "
                                    "for every new scan, and plot FWHM and amplitude against the scan number")
         self.btn_fitwin.clicked.connect(lambda: self.fitwin.open())
+        self.amorphwin = AmorphWindow(self)
+        self.btn_amorph = QtWidgets.QPushButton("Phase character — crystalline / amorphous… (A)")
+        self.btn_amorph.setToolTip("Open the phase-character window: crystalline, nanocrystalline and amorphous shares "
+                                   "of every frame (a depth profile), the components found across the scan with "
+                                   "their best stick phases, and a detector check from the RAW 2D frames")
+        self.btn_amorph.clicked.connect(lambda: self.amorphwin.open())
 
         g = QtWidgets.QWidget()
         pv = QtWidgets.QVBoxLayout(g)
@@ -611,6 +618,7 @@ class MainWindow(QtWidgets.QMainWindow):
         fl = QtWidgets.QVBoxLayout(fb)
         fl.setContentsMargins(0, 2, 0, 2)
         fl.addWidget(self.btn_fitwin)
+        fl.addWidget(self.btn_amorph)
         fb.setMaximumHeight(fb.sizeHint().height())
 
         panel = QtWidgets.QWidget()
@@ -701,7 +709,8 @@ class MainWindow(QtWidgets.QMainWindow):
                         (Qt.Key_End, lambda: self.set_frame(10 ** 9)),
                         (Qt.Key_Space, lambda: self.btn_play.toggle()),
                         (Qt.Key_P, lambda: self.compare.pin_current()),
-                        (Qt.Key_F, lambda: self.fitwin.open())):
+                        (Qt.Key_F, lambda: self.fitwin.open()),
+                        (Qt.Key_A, lambda: self.amorphwin.open())):
             sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
             ks = QtGui.QKeySequence(key).toString()
             sc.activated.connect(lambda fn=fn, ks=ks: (interlog.action("key", ks), fn()))
@@ -802,6 +811,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.stack.save()
         self.compare.save_pins()
         self.fitwin.save_settings()
+        self.amorphwin.save_settings()
         self.refine_panel.save_settings()
 
     # ------------------------------------------------------------------ interaction log
@@ -1272,6 +1282,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.set_frame(min(self.frame, nf - 1), force=True)
         self.compare.scan_updated(scan)
         self.fitwin.scan_updated(scan)
+        self.amorphwin.scan_updated(scan)
 
     # ------------------------------------------------------------------ processing
     def _filled(self):
@@ -1584,6 +1595,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.refine_panel.update_active()
         self.refine_panel.show_overlay()
         self.fitwin.update_current()
+        self.amorphwin.update_current()
         self._auto_y()
 
     def _show_mask(self):

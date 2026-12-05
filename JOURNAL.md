@@ -4,6 +4,68 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-05 — v0.25.0: phase character window (crystalline / nanocrystalline / amorphous) and 2D detector check
+
+**Request.** A module to identify amorphous and crystalline phases in a scan: a qualitative flag and
+semi-quantitative trends along a depth profile through the MEA (Nafion, carbon GDL, maybe MPL, nano Pt,
+Ir, IrO₂, IrOₓ, α-Ti; Ti appears several times through sample parallax), no reference measurements (air
+and cell scatter may count as amorphous), and the 2D RAW frames used where it helps, especially to spot
+mask / integration problems. The user confirmed sample 06 was measured with the Soller collimator and
+that the honeycomb mask (made from a CeO₂ capillary, a point source) is deliberately not used for MEA
+stacks (a line source); the upper module rows are attenuated by the current collectors and end plates.
+
+**How phases are grouped.** SNIP only sorts each point by the width of the feature under it; it knows
+nothing about phases. The grouping comes from the scan: points of one phase rise and fall together along
+the depth profile, which NMF of the frame stack turns into components with profiles; stick matching names
+them.
+
+**Decisions (prototype on sample 06 scan 1 first, `MA7305/amorph_proto/`, outside the repository).**
+- *Width split:* B₁ on the pattern ÷ a smoothed copy (σ 0.12 Å⁻¹): plain SNIP shaved ~15 % off the top of
+  the 2·10⁷ ionomer halo at 1.05 Å⁻¹ into "sharp". First window 0.035 Å⁻¹ (Ti Bragg FWHM here
+  0.027–0.034 Å⁻¹): 0.05 put 36 % of a FWHM-0.15 nano peak into "sharp", 0.035 puts 15 % while keeping
+  88–97 % of a Bragg peak. Width alone cannot separate nano Pt (FWHM ≈ 0.19) from the narrow ionomer halo
+  (≈ 0.35–0.4): every setting tried (also a flattened second stage) put 50–75 % of that halo into
+  "medium". So the parts are named sharp / medium / broad / background, and nano vs amorphous comes from
+  the components.
+- *Classes from components:* broad components matched against crystalline phases only, q 2–10 Å⁻¹
+  (halos weak there): Ti peak bases 0.90, catalyst layer Pt 0.86 (Ir 0.85: indistinguishable at that
+  width), GDL graphite 0.64, membrane 0.53 → threshold 0.7. A broad component of a phase that also has a
+  sharp component is the peak bases (Ti through a thick plate) → crystalline. Matching all phases with
+  σ 0.1 let polymer sticks (PE, PTFE, Kapton) win on any halo, and cosine similarity let dense phases
+  (hollandite, 1232 reflections) match everything → Pearson correlation. `"polymer": true` in phases.json
+  (PE; sticks-only phases count as polymer).
+- *Speed:* stick matching per phase × stretch × σ took 32 s per scan; the broadened stick curve is now
+  computed once and read at q / s → 3 s for the whole analysis of 61 frames.
+- *2D:* geometry in numpy (pyFAI formulas; checked against pyFAI 2026.9 on Python 3.12: |Δq| < 3·10⁻⁶ Å⁻¹,
+  identical solid angle × polarisation), EDF reader / writer (identical to fabio), frames through the
+  master (35 ms per frame). Transmission map T relative to the module row with the beam: the median over
+  frames picked up textured Ti rings, a 30 % quantile less so (np.nanquantile took 190 s → np.partition,
+  9 s). The 1D imprint of T is shown as a diagnostic only: dividing 1D frames by it distorted the Ti
+  peaks (the attenuation depends on where along the beam a layer scatters). Hot pixels: a pixel hot in
+  every frame is part of T, so hot = T > 3 × its 5 × 5 median; "T < median / 3" flagged 515 honeycomb-wall
+  and low-count pixels, so dead = zero in every frame with neighbours ≥ 5 counts (3 hot, 2 dead remain).
+  Honeycomb rms within each module row (the attenuation steps between rows read as 0.06 on a flat field).
+- Dependencies: hdf5plugin (requirements, run_viewer.bat checks it); scipy not needed (numpy only).
+
+**Sample 06, scan 1 (h1tz −3.578 → −3.278).** Sharp components: three α-Ti (different 100/002/101 ratios:
+texture; q stretch ×1.000–1.003, small parallax), graphite 002 at the top, two unassigned (low-q peak and
+the halo ripple). Broad: Ti bases, Pt nanocrystalline at frame ≈ 30, ionomer halo 1.05 Å⁻¹ amorphous,
+carbon 1.84 amorphous. Classes: frames 0–21 crystalline, 24 mixed, 27–60 amorphous; nanocrystalline share
+peaks at 0.10 at frame ≈ 30 under the ionomer. Detector: mask 20261201_mask_no_Soller_MM found in
+`calibration/`, honeycomb rms 0.31 (present), 1D ripple 7–8 % rms, module rows (top → bottom) —, —, 0.26,
+0.33, 0.46, 0.55, 0.64, 1 (top two beyond the reference row's q), spot index Ti frame 0.23 vs membrane
+frame 0.05.
+
+**Tests.** test_core 35 OK (new: width split, NMF, stretched Pt match, classes, geometry, EDF + mask
+lookup, exact ring median, synthetic detector check with honeycomb, attenuated rows, hot and dead pixel,
+flat field). amorph_test (new) ALL OK on sample 06 scan 1. smoke, live, compare, fit, layout, yrange, log,
+scanfit (0181), samples and series (sample 06 in PROCESSED_DATA/, other scan 0181, calibration/) OK.
+refine_gui_test (0181 frame 80 + 00_ceria_with_Soller_DT CeO₂): mask flag OK, then "weight fractions"
+FAILS — the same failure with v0.24.0 (changes stashed), in `.venv-refine` on this laptop; not caused by
+this change, to be looked at. Not checked on a real screen (offscreen tests have no fonts).
+
+---
+
 ## 2026-12-05 — v0.24.0: shifted scan ranges are one position; all motors on hover and under the slider
 
 **Request.** Show all relevant motor positions when hovering over positions, the ones changing between
