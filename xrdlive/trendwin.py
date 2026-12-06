@@ -49,6 +49,13 @@ PARAMS = OrderedDict([
     ("strain_pct", "microstrain (%)"), ("rwp", "Rwp"),
 ])
 PARAMS_ON = ("amount", "a", "size_nm", "rwp")
+HEAT_SCALES = OrderedDict([
+    ("lin", ("linear", "Colours linear between the 1st and 99th percentile")),
+    ("log", ("log", "Colours ∝ log10(value), from the 99th percentile down by the set number of decades; values "
+                    "below that cutoff (and ≤ 0) get the lowest colour. Resolves small values, e.g. a fading phase.")),
+    ("logmin", ("log above the minimum", "Colours ∝ log10(value − smallest value of the map), down by the set "
+                "number of decades (cutoff); resolves very small changes on top of a large value (a, c, size).")),
+])
 SYMBOLS = ("o", "s", "t", "d", "+", "x")
 
 
@@ -358,6 +365,25 @@ class TrendWindow(QtWidgets.QWidget):
         self.chk_heat.setChecked(s.value("trend_heat", False, bool))
         self.chk_heat.toggled.connect(lambda *_: self.redraw())
         gl.addWidget(self.chk_heat, (len(PARAMS) + 1) // 2, 0, 1, 2)
+        self.cmb_hscale = QtWidgets.QComboBox()
+        for k, (lab, tip) in HEAT_SCALES.items():
+            self.cmb_hscale.addItem(lab, k)
+            self.cmb_hscale.setItemData(self.cmb_hscale.count() - 1, tip, Qt.ToolTipRole)
+        self.cmb_hscale.setToolTip("Colour scale of the heatmaps (hover an entry for details)")
+        self.cmb_hscale.setCurrentIndex(max(0, self.cmb_hscale.findData(s.value("trend_hscale", "lin", str))))
+        self.spin_dec = QtWidgets.QDoubleSpinBox(minimum=0.5, maximum=8, singleStep=0.5, decimals=1,
+                                                 value=float(s.value("trend_hdec", 3.0)), suffix=" decades")
+        self.spin_dec.setToolTip("Log colour range: the cutoff is this many decades below the 99th percentile "
+                                 "(of the value, or of the value above the minimum); everything below it gets "
+                                 "the lowest colour")
+        hs = QtWidgets.QHBoxLayout()
+        hs.addWidget(QtWidgets.QLabel("colours"))
+        hs.addWidget(self.cmb_hscale, 1)
+        hs.addWidget(self.spin_dec)
+        gl.addLayout(hs, (len(PARAMS) + 1) // 2 + 1, 0, 1, 2)
+        self.cmb_hscale.currentIndexChanged.connect(lambda *_: (self._hscale_enable(), self.redraw()))
+        self.spin_dec.valueChanged.connect(lambda *_: self.redraw())
+        self._hscale_enable()
         cl.addWidget(g)
 
         self.btn_fits = QtWidgets.QPushButton("Show the fits frame by frame…")
@@ -479,6 +505,8 @@ class TrendWindow(QtWidgets.QWidget):
         s.setValue("trend_split_v", self.split_v.saveState())
         s.setValue("trend_mode", self.cmb_mode.currentIndex())
         s.setValue("trend_heat", self.chk_heat.isChecked())
+        s.setValue("trend_hscale", self.cmb_hscale.currentData())
+        s.setValue("trend_hdec", self.spin_dec.value())
         s.setValue("trend_frame", self.spin_frame.value())
         s.setValue("trend_am", self.spin_am.value())
         s.setValue("trend_ap", self.spin_ap.value())
@@ -855,11 +883,10 @@ class TrendWindow(QtWidgets.QWidget):
                                 anchor=(0.5, 0.5))
                 p.addItem(t)
                 continue
-            fin = arr[np.isfinite(arr)]
-            lo, hi = (np.percentile(fin, 1), np.percentile(fin, 99)) if fin.size else (0.0, 1.0)
-            if not hi > lo:
-                lo, hi = lo - 0.5 * (abs(lo) or 1), hi + 0.5 * (abs(hi) or 1)
-            img = pg.ImageItem(arr)
+            disp, lo, hi, base = self.heat_scale(arr)
+            if base is not None:
+                p.setTitle(p.titleLabel.text + (f"  (log, above {base:.6g})" if base else "  (log)"), size="9pt")
+            img = pg.ImageItem(disp)
             img.setColorMap(cmap)
             img.setLevels((lo, hi))
             img.setRect(QtCore.QRectF(x0 - 0.5, -0.5, arr.shape[1], arr.shape[0]))
@@ -867,6 +894,8 @@ class TrendWindow(QtWidgets.QWidget):
             xr += [x0 - 0.5, x0 + arr.shape[1] - 0.5]
             yr += [-0.5, arr.shape[0] - 0.5]
             bar = pg.ColorBarItem(values=(lo, hi), colorMap=cmap, interactive=True, width=12)
+            if base is not None:
+                bar.axis.setLogMode(True)     # tick labels in real units (of the value above `base`)
             bar.setImageItem(img, insert_in=p)
             self.heat_imgs[pk] = (img, arr, x0, src)
         if first is not None and xr:
@@ -874,6 +903,31 @@ class TrendWindow(QtWidgets.QWidget):
             first.setYRange(min(yr), max(yr), padding=0)
         if not shown:
             self.gw_heat.addLabel("Tick at least one parameter under Plots.")
+
+    def _hscale_enable(self):
+        self.spin_dec.setEnabled(self.cmb_hscale.currentData() != "lin")
+
+    def heat_scale(self, arr):
+        """(image data, colour levels lo, hi, base) for the chosen colour scale. Linear: the values, levels at
+        the 1st–99th percentile, base None. Log: log10(max(value − base, cutoff)) with base 0 ('log') or the
+        map's minimum ('log above the minimum'), the cutoff the set decades below the 99th percentile of
+        value − base; NaN cells stay blank. Falls back to linear when nothing is above base."""
+        fin = arr[np.isfinite(arr)]
+        mode = self.cmb_hscale.currentData() or "lin"
+        if mode != "lin" and fin.size:
+            base = float(fin.min()) if mode == "logmin" else 0.0
+            d = arr - base
+            pos_ = d[np.isfinite(d) & (d > 0)]
+            if pos_.size:
+                top = float(np.percentile(pos_, 99))
+                cut = top / 10 ** self.spin_dec.value()
+                with np.errstate(all="ignore"):
+                    disp = np.where(np.isfinite(d), np.log10(np.clip(d, cut, None)), np.nan)
+                return disp, np.log10(cut), np.log10(top), base
+        lo, hi = (np.percentile(fin, 1), np.percentile(fin, 99)) if fin.size else (0.0, 1.0)
+        if not hi > lo:
+            lo, hi = lo - 0.5 * (abs(lo) or 1), hi + 0.5 * (abs(hi) or 1)
+        return arr, lo, hi, None
 
     def _heat_at(self, pos):
         for k, p in self.heat_plots.items():

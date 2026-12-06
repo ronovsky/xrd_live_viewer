@@ -4,6 +4,22 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-06 — v0.33.0: log colour scales with a cutoff for the trend heatmaps
+
+**Request.** A logarithmic colour map with a cutoff to resolve very small changes.
+
+**Decisions.** Two log scales, because "small" means two things: *log* (log10 of the value) resolves small
+values (a fading phase's amount), but not a small change on a large value (a = 3.92 Å ± 0.001: the log
+barely varies); *log above the minimum* takes log10(value − map minimum), which spreads those changes over
+the colours. Cutoff = N decades (default 3) below the 99th percentile (robust to one outlier); below it
+→ lowest colour. Only the image data are transformed: the stored matrix, hover and click keep real
+values; the colour bar axis is in log mode, so its labels are real units (of value − min).
+
+**Tests.** trendplots_test ALL OK (new: levels span exactly the decades, no new blanks, real value on
+hover, linear disables the decades, remembered). series_test, scanfit_test, test_core OK.
+
+---
+
 ## 2026-12-06 — v0.32.0: Refinement trends plots: y per plot, linked x, point / line style
 
 **Request.** Zoom each trend plot's y on its own (x may stay synced); adjustable point size, line shape

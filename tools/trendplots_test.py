@@ -197,6 +197,32 @@ def main():
         pos = tw.heat_plots[k0].vb.mapViewToScene(QtCore.QPointF(no1, 9))
         hit = tw._heat_at(pos)
     check(hit is not None and hit[1] == int(scan_no(keys[1])) and hit[2] == 9, f"heatmap cell under the mouse: {hit}")
+    # log colour scales with a cutoff
+    for k, c in tw.chk_par.items():
+        c.setChecked(k in ("amount", "a"))
+    tw.cmb_hscale.setCurrentIndex(tw.cmb_hscale.findData("logmin"))
+    tw.spin_dec.setValue(2.0)
+    app.processEvents()
+    img, arr, x0, src = tw.heat_imgs["a"]
+    fin = arr[np.isfinite(arr)]
+    d = fin - fin.min()
+    top = np.percentile(d[d > 0], 99)
+    disp = img.image
+    lv = img.getLevels()
+    check(np.allclose(lv, (np.log10(top / 100), np.log10(top))) and np.nanmin(disp) >= np.log10(top / 100) - 1e-12
+          and "log, above" in tw.heat_plots["a"].titleLabel.text,
+          f"a: log above the minimum, 2 decades (Δ {top / 100:.2g}–{top:.2g} Å)")
+    check(np.isnan(disp).sum() == np.isnan(arr).sum(), "blank cells stay blank")
+    hit = tw._heat_at(tw.heat_plots["a"].vb.mapViewToScene(QtCore.QPointF(int(scan_no(keys[1])), 9)))
+    check(hit is not None and abs(hit[3] - (3.92 + 0.001 + 9e-4)) < 1e-9, f"hover shows the real value ({hit and hit[3]})")
+    tw.cmb_hscale.setCurrentIndex(tw.cmb_hscale.findData("log"))
+    app.processEvents()
+    img, arr, *_ = tw.heat_imgs["amount"]
+    lo, hi = img.getLevels()
+    check(abs((hi - lo) - 2.0) < 1e-9 and "(log)" in tw.heat_plots["amount"].titleLabel.text, "amount: log, 2 decades")
+    tw.cmb_hscale.setCurrentIndex(0)
+    check(not tw.spin_dec.isEnabled(), "decades only for the log scales")
+    tw.cmb_hscale.setCurrentIndex(tw.cmb_hscale.findData("logmin"))
     tw.chk_heat.setChecked(False)
     app.processEvents()
     if shot:
@@ -214,7 +240,9 @@ def main():
     w2 = MainWindow(folder, 1.0, 0, None, settings=QtCore.QSettings(ini, QtCore.QSettings.IniFormat))
     s2 = w2.refine_panel.trends.stack
     check(s2.style.marker == "square" and s2.style.size == 12 and s2.style.width == 2.5
-          and s2.panels["amount"].btn_log.isChecked() and s2.chk_link.isChecked(), "style, log y, link x remembered")
+          and s2.panels["amount"].btn_log.isChecked() and s2.chk_link.isChecked()
+          and w2.refine_panel.trends.cmb_hscale.currentData() == "logmin" and w2.refine_panel.trends.spin_dec.value() == 2.0,
+          "style, log y, link x, heatmap colour scale remembered")
     w2.close()
     print("ALL OK" if not fails else f"FAILED: {len(fails)}")
     sys.exit(1 if fails else 0)
