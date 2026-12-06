@@ -4,6 +4,33 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-06 — v0.32.0: Refinement trends plots: y per plot, linked x, point / line style
+
+**Request.** Zoom each trend plot's y on its own (x may stay synced); adjustable point size, line shape
+and thickness; generally friendlier.
+
+**Decisions.** New `xrdlive/trendplots.py` (TrendStack / TrendPanel / Style), reusable for the peak-fit
+window later. The plots moved from one GraphicsLayoutWidget into panels in a vertical splitter, each with
+a slim header (name, y min / max fields, auto / log / fit), so y is visible and settable per plot and any
+plot can be made taller. Wheel = x (linked across plots) because x is shared; Shift / Ctrl + wheel and the
+y-axis wheel = y of that plot; double-click fits y. *auto* y follows the data inside the shown x range
+(autoVisible), so zooming x rescales y unless y was set by hand. Log y is done by the window (pyqtgraph's
+scatter and error bars ignore log mode): log10 values, asymmetric bars, the real value in the tooltip.
+A *Points & lines ▾* drop-down (point shape / size, line style incl. steps and none / thickness, error
+bars; live) keeps the toolbar narrow (inline, it forced the window ≥ 1430 px wide); link x, Fit all, Save
+image beside it. With x linked only the bottom plot has x tick labels (≈ 25 px more height per plot). New: a
+dashed line at the scan shown in the main window; x refits when x switches between scan number and frame;
+the legend sits in the first shown plot (it was always in *amount*, invisible when that was unticked).
+Bug found by series_test: linked heatmaps of several positions were set to each map's x range in turn, so
+the last map's range won and P1's scans 1–3 were off-screen (the old test only passed because the probe
+point fell on the axis area); now the union of all maps. The frontend-design skill was not loadable in this session; the layout follows the app's existing style.
+
+**Tests.** trendplots_test (new, synthetic fit records on 3 real scans) ALL OK. Full suite in `.venv` OK
+(all 18; series_test's peak-fit check "one series per position" failed once and passed on the rerun:
+flaky, peak-fit window not changed here). Not tried with a real mouse (wheel events simulated offscreen).
+
+---
+
 ## 2026-12-06 — v0.31.0: mask editor with live integration
 
 **Request.** Edit and save the mask, with live changes (planned in v0.30.0).

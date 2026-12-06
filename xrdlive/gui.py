@@ -1733,6 +1733,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fitwin.update_current()
         self.amorphwin.update_current()
         self.detview.update_current()
+        self.refine_panel.trends.update_current()
         self._auto_y()
 
     def _show_mask(self):

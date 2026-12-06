@@ -26,6 +26,7 @@ from PySide6.QtCore import Qt
 
 from . import interlog, refine
 from .compare import PALETTE, parse_frames, scan_filter, scan_no
+from .trendplots import TrendStack
 from .seriesfilter import SeriesFilter, group_order, leave_out_menu
 from .widgets import SORT_ROLE, SortTableItem, adjustable_columns, fit_columns
 
@@ -367,25 +368,18 @@ class TrendWindow(QtWidgets.QWidget):
         self.btn_clear.setToolTip("Removes them from the window (the saved files stay in the results folder)")
         cl.addWidget(self.btn_export)
         cl.addWidget(self.btn_clear)
-        hint = QtWidgets.QLabel("Click a point or double-click a row to show that scan and frame. Fits run from "
-                                "the Refinement tab (Fit scans).")
+        hint = QtWidgets.QLabel("Click a point or double-click a row to show that scan and frame (right-click a "
+                                "point: leave the scan out). The dashed orange line marks the scan shown in the "
+                                "main window. Fits run from the Refinement tab (Fit scans).")
         hint.setWordWrap(True)
         hint.setStyleSheet("color:#666")
         cl.addWidget(hint)
         cl.addStretch(1)
 
-        self.gw = pg.GraphicsLayoutWidget()
-        self.gw.setBackground("w")
-        self.plots: Dict[str, pg.PlotItem] = {}
-        for i, (k, lab) in enumerate(PARAMS.items()):
-            p = self.gw.addPlot(row=i, col=0)
-            p.showGrid(x=True, y=True, alpha=0.25)
-            p.setLabel("left", lab)
-            p.getAxis("left").setWidth(70)
-            if i:
-                p.setXLink(self.plots["amount"])
-            self.plots[k] = p
-        self.legend = self.plots["amount"].addLegend(offset=(-10, 5), labelTextSize="8pt")
+        self.stack = TrendStack(PARAMS, s, "trend")
+        self.stack.styleChanged.connect(self.redraw)
+        self.plots: Dict[str, pg.PlotItem] = self.stack.plots
+        self.legend = self.stack.legend
 
         self.table = QtWidgets.QTableWidget(0, 0)
         self.table.verticalHeader().setVisible(False)
@@ -406,7 +400,7 @@ class TrendWindow(QtWidgets.QWidget):
         self.gw_heat.scene().sigMouseClicked.connect(self._heat_clicked)
         self.gw_heat.scene().sigMouseMoved.connect(self._heat_moved)
         self.plot_stack = QtWidgets.QStackedWidget()
-        self.plot_stack.addWidget(self.gw)
+        self.plot_stack.addWidget(self.stack)
         self.plot_stack.addWidget(self.gw_heat)
         right = QtWidgets.QSplitter(Qt.Vertical)
         right.addWidget(self.plot_stack)
@@ -493,6 +487,7 @@ class TrendWindow(QtWidgets.QWidget):
         s.setValue("trend_params", json.dumps([k for k, c in self.chk_par.items() if c.isChecked()]))
         s.setValue("trend_phase", self.cmb_phase.currentText())
         s.setValue("trend_amount", self.cmb_amount.currentData() or "")
+        self.stack.save_settings()
 
     # ------------------------------------------------------------------ combos
     def refresh(self):
@@ -698,18 +693,17 @@ class TrendWindow(QtWidgets.QWidget):
         self.plot_stack.setCurrentIndex(1 if heat else 0)
         if heat:
             self.draw_heatmaps()
-        for p in self.plots.values():
-            p.clear()
-        self.legend.clear()
+        self.stack.clear()
         pts = self.points()
         shown = [k for k, c in self.chk_par.items() if c.isChecked()]
-        for k, p in self.plots.items():
-            p.setVisible(k in shown)
         am_lab = self.cmb_amount.currentText() or "amount"
-        self.plots["amount"].setLabel("left", am_lab)
-        last = shown[-1] if shown else None
-        for k, p in self.plots.items():
-            p.setLabel("bottom", ("frame" if self.cmb_mode.currentIndex() == M_ONE else "scan number") if k == last else "")
+        self.stack.panels["amount"].set_title(am_lab)
+        self.stack.set_shown(shown, "frame" if self.cmb_mode.currentIndex() == M_ONE else "scan number")
+        self.update_current()
+        mode_x = self.cmb_mode.currentIndex() == M_ONE
+        refit = getattr(self, "_mode_x", None) not in (None, mode_x)
+        self._mode_x = mode_x
+        st = self.stack.style
         cols = {p.name: p.color for p in getattr(self.win, "phases", []) or []}
         names = list(pts[0][4]) if pts else []
         groups = group_order([t[6] for t in pts])
@@ -726,23 +720,32 @@ class TrendWindow(QtWidgets.QWidget):
                 for k in shown:
                     if k == "rwp" and j > 0:
                         continue
-                    y = np.array([t[4][n][k][0] for t in gp], float)
-                    e = np.nan_to_num(np.array([t[4][n][k][1] for t in gp], float), nan=0.0)
+                    pnl = self.stack.panels[k]
+                    yv = np.array([t[4][n][k][0] for t in gp], float)
+                    y, eb, et = pnl.transform(yv, [t[4][n][k][1] for t in gp])
                     m = np.isfinite(y)
                     if not m.any():
                         continue
                     p = self.plots[k]
                     c2 = "#444" if (k == "rwp" and not many) else col
-                    p.addItem(pg.PlotDataItem(x[m], y[m], pen=pg.mkPen(c2, width=0.8)))
-                    p.addItem(pg.ErrorBarItem(x=x[m], y=y[m], height=2 * e[m], beam=0.25, pen=pg.mkPen(c2, width=1)))
+                    pen = st.pen(c2)
+                    if pen is not None and m.sum() > 1:
+                        p.addItem(pg.PlotDataItem(*st.line_xy(x[m], y[m]), pen=pen))
+                    if st.errors and np.any((eb[m] > 0) | (et[m] > 0)):
+                        p.addItem(pg.ErrorBarItem(x=x[m], y=y[m], top=et[m], bottom=eb[m], beam=0.25,
+                                                  pen=pg.mkPen(c2, width=1)))
                     brushes = [pg.mkBrush(None) if b else pg.mkBrush(c2) for b in bad[m]]
-                    sc = pg.ScatterPlotItem(x=x[m], y=y[m], data=[d for d, mm in zip(data, m) if mm], size=7,
-                                            symbol=sym, pen=pg.mkPen(c2), brush=brushes, hoverable=True, tip=self._tip)
+                    pdata = [(d[0], d[1], v) for d, v, mm in zip(data, yv, m) if mm]
+                    sc = pg.ScatterPlotItem(x=x[m], y=y[m], data=pdata, size=st.size,
+                                            symbol=st.symbol(sym), pen=pg.mkPen(c2, width=1.2), brush=brushes,
+                                            hoverable=True, hoverSize=st.size + 4, tip=self._tip)
                     sc.sigClicked.connect(self._clicked)
                     p.addItem(sc)
                     if k == shown[0] and k != "rwp":
                         lab = " ".join(x_ for x_ in (grp, n if (len(names) > 1 or not many) else "") if x_)
                         self.legend.addItem(sc, lab or n)
+        if refit:      # x changed meaning (scan number <-> frame): show all of it
+            self.stack.fit_all()
         self._fill_table(pts, names)
         n_fr = sum(len(v) for v in self.fitter.store.get(self.sid() or "", {}).values())
         if not self.fitter.busy():
@@ -827,6 +830,7 @@ class TrendWindow(QtWidgets.QWidget):
         groups = self.heat_groups() or [""]
         split = len(groups) > 1 or bool(self.win.series.get("split"))
         first = None
+        xr, yr = [], []     # extents of all maps: the linked plots get their union (not the last map's)
         for i, (k, grp) in enumerate((k, g) for k in shown for g in groups):
             pk = k if len(groups) == 1 else f"{k}|{grp}"
             arr, src, x0, colno = self.heat_matrix(k, grp if (len(groups) > 1 or grp) else None, fill_x=split)
@@ -860,11 +864,14 @@ class TrendWindow(QtWidgets.QWidget):
             img.setLevels((lo, hi))
             img.setRect(QtCore.QRectF(x0 - 0.5, -0.5, arr.shape[1], arr.shape[0]))
             p.addItem(img)
-            p.setXRange(x0 - 0.5, x0 + arr.shape[1] - 0.5, padding=0.02)
-            p.setYRange(-0.5, arr.shape[0] - 0.5, padding=0)
+            xr += [x0 - 0.5, x0 + arr.shape[1] - 0.5]
+            yr += [-0.5, arr.shape[0] - 0.5]
             bar = pg.ColorBarItem(values=(lo, hi), colorMap=cmap, interactive=True, width=12)
             bar.setImageItem(img, insert_in=p)
             self.heat_imgs[pk] = (img, arr, x0, src)
+        if first is not None and xr:
+            first.setXRange(min(xr), max(xr), padding=0.02)
+            first.setYRange(min(yr), max(yr), padding=0)
         if not shown:
             self.gw_heat.addLabel("Tick at least one parameter under Plots.")
 
@@ -903,13 +910,27 @@ class TrendWindow(QtWidgets.QWidget):
         elif np.isfinite(hit[3]):
             self.goto(key, hit[2])
 
+    def update_current(self):
+        """Mark the scan (frame, in the frames-of-one-scan mode) shown in the main window."""
+        if not hasattr(self, "stack") or not self.isVisible():
+            return
+        sc = self.win.scan
+        x = None
+        if sc is not None:
+            if self.cmb_mode.currentIndex() == M_ONE:
+                x = float(self.win.frame) if sc.key == self.cmb_scan.currentText() else None
+            else:
+                no = scan_no(sc.key)
+                x = float(no) if no.isdigit() else None
+        self.stack.set_marker(x)
+
     @staticmethod
     def _tip(x, y, data):
-        return f"{data[0]}\nframe {data[1]}\ny = {y:.5g}\n(click to show)"
+        return f"{data[0]}\nframe {data[1]}\ny = {data[2]:.5g}\n(click to show; right-click: leave the scan out)"
 
     def _clicked(self, _plot, points, *ev):
         if len(points):
-            key, frame = points[0].data()
+            key, frame = points[0].data()[:2]
             if ev and hasattr(ev[0], "button") and ev[0].button() == Qt.RightButton:
                 leave_out_menu(self.win, key, self, QtGui.QCursor.pos())
                 return

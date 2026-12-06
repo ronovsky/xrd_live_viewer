@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.31.0** (2026-12-06)
+Version covered: **0.32.0** (2026-12-06)
 
 ---
 
@@ -729,6 +729,18 @@ as in the main heatmap; x linked). Every fitted frame of every scan of the serie
 some frames were fitted, each fills the rows up to halfway to its fitted neighbours; cells not fitted
 (or hidden as fits with problems) stay blank. The status line shows scan, frame and value under the
 mouse; a click shows that scan and its fitted frame.
+*Trend plots* (since 0.32.0): each plot is a panel in a vertical splitter (drag to make one taller) with
+a header: name, y min / max fields (type + Enter; empty = fit), *auto* (y follows the data in the x range
+shown; off as soon as y is zoomed or panned), *log* (log y; values ≤ 0 not drawn, bars asymmetric,
+hover shows the real value) and *fit*. Mouse: wheel = zoom x; Shift / Ctrl + wheel or wheel over the y
+axis = zoom y of that plot only; drag = pan; drag on the y axis = pan y; double-click = fit y. A manual y
+range is kept over redraws. Toolbar: *Points & lines ▾* (a drop-down form, changes apply at once): points (auto = circle, or a shape per phase with several series;
+circle, square, triangle, diamond, star, plus, cross), size (px), line (solid, dashed, dotted, dash-dot,
+steps, none), thickness (px), *error bars*, *link x* (default on: x zoom / pan in all plots, x tick labels
+only under the bottom plot; off: each plot on its own), *Fit all*, *Save image…* (PNG). A dashed orange
+line marks the scan shown in the main window (the frame, in the frames-of-one-scan mode); switching
+between scan number and frame on x fits x. Heatmaps of several series (positions) open on the union of
+their scan ranges (before 0.32.0 on the last map's range only). Style, log y per plot, link x and plot heights are remembered.
 
 **R17 — Scan fit browser** (*Fits…* in the Refinement tab, *Show the fits frame by frame…* in Trends):
 the saved fits of whole scans browsed like the main viewer. Left: series (setup, newest first), a scan
@@ -780,6 +792,7 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 | Interaction log B18 (all four streams, no hover, session folder, earlier sessions gzipped, end line, cost per line, switching off / on in the GUI) | `python tools/log_test.py <scan.zip>` |
 | GUI smoke test on real data, y-window invariant B7 | `python tools/smoke_test.py <folder or zip> [screenshot dir]` |
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |
+| Trend plots R16 (wheel x zoom linked, Shift+wheel / y-axis wheel y zoom of one plot, auto off on y zoom, typed y range kept over redraws, fit, log y with real values on hover, link x off, Fit all, marker / size / line style / width / steps / none / error bars, current-scan marker incl. frames mode, Save image, remembered) | `python tools/trendplots_test.py <scan1.zip> <scan2.zip> <scan3.zip> [screenshot.png]` |
 | Trend series per position and left-out scans B20 (peak fit and Refinement trends: split, positions shown, typed and right-click leave-out, aborted scans, heatmap grid with columns filled per position, two samples) | `python tools/series_test.py <PROCESSED sample folder> <other scan.zip> <profile folder>` |
 | Per-phase min I B10 (lines, heatmap, stick strip, hkl labels, hover follow the phase's threshold; larger of global and per-phase; per phase; kept over Reload and a restart) | `python tools/phasemin_test.py <scan.zip>` |
 | Mask editor B24 (starts from the header mask in the compare view, no panning while editing, q range empties the edited integration there, brush stroke, Shift erases, rectangle, polygon, undo / redo, thresholds, live integration, save and read back, remembered) | `python tools/maskedit_test.py <PROCESSED sample-06 folder> [scan]` |
