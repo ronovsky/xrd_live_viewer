@@ -676,6 +676,17 @@ def test_sound_fixed_hz_per_q_and_lengths():
         assert w.getframerate() == so.SR and w.getnframes() == x2.size and w.getsampwidth() == 2
 
 
+def test_mask_editor_shapes():
+    from xrdlive.detview import disk_mask, polygon_mask
+    sq = polygon_mask((20, 30), [(5, 2), (15, 2), (15, 12), (5, 12)])      # x = column, y = row
+    assert sq.sum() == 100 and sq[2:12, 5:15].all()
+    tri = polygon_mask((50, 50), [(0, 0), (40, 0), (0, 40)])
+    assert abs(tri.sum() - 800) < 40 and tri[1, 1] and not tri[39, 39]
+    d = disk_mask((40, 40), 20, 20, 5)
+    assert abs(d.sum() - np.pi * 25) < 8 and d[19, 19] and not d[0, 0]
+    assert polygon_mask((10, 10), [(1, 1), (2, 2)]).sum() == 0
+
+
 if __name__ == "__main__":
     n = 0
     for k, f in list(globals().items()):

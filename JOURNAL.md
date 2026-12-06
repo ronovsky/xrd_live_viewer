@@ -4,6 +4,29 @@ Newest entries first. Record decisions, their reasons, test results and open que
 
 ---
 
+## 2026-12-06 — v0.31.0: mask editor with live integration
+
+**Request.** Edit and save the mask, with live changes (planned in v0.30.0).
+
+**Decisions.** In the detector image window: *Edit mask* shows an editing bar; the edited mask is the
+"loaded" mask in use, so the compare view (red header only / blue added / purple both) and the blue
+integrated curve show it with no new display mode. Tools: brush, rectangle, polygon (each mask / unmask,
+Shift inverts), q range (beam stop), thresholds (zero counts, above N, the detector check's hot / dead
+candidates, unmask all), undo / redo (bit-packed copies, 40 steps), save as EDF (then the remembered loaded
+mask), Save / Discard / Cancel on closing with unsaved edits. Live integration: building a binner per mask
+costs ≈ 0.6 s (sort of 4.5 M pixels); now one binner of all unflagged pixels and the mask as bincount
+weights: 0.23 s per change (q-range op on sample 06), so every operation updates the integrated pattern;
+during a brush stroke only the overlay is redrawn, the integration on release. A double-click adds its own
+point before closing a polygon (the test without the preceding single click caught that).
+
+**Tests.** test_core 40 OK (new: polygon / disk masks). maskedit_test (new) ALL OK on sample 06 scan 1:
+q 0–0.6 empties the edited integration below 0.55 Å⁻¹; brush +561 px; Shift erases; rectangle 100 × 60;
+polygon unmasks inside, keeps outside; undo / redo; saved 435 876 px read back identical; remembered.
+detview_test OK. Full suite in `.venv` OK (all 17). Not tried with a real mouse (offscreen: drags simulated
+through the editor's handlers).
+
+---
+
 ## 2026-12-06 — v0.30.0: detector image + cake + integrated pattern in one view; sound for Play
 
 **Request.** (1) Put the detector image and the cake in one window and add, under the cake, the integrated

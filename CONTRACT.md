@@ -3,7 +3,7 @@
 What the program promises, what it expects, and what it deliberately does not do.
 Each change to behaviour must update this file **and** add an entry to `JOURNAL.md`.
 
-Version covered: **0.30.0** (2026-12-06)
+Version covered: **0.31.0** (2026-12-06)
 
 ---
 
@@ -478,6 +478,23 @@ unmasked with header-only pixels red, loaded-only blue and pixels in both purple
 title; the hover names both masks' state. The loaded mask's path and the choice are remembered (reloaded
 when the window next shows a frame of the same size).
 
+**B24 — Mask editor** (detector image window, *Edit mask*). Edits a mask on the detector image while the
+integrated pattern under the cake follows every change. *Start* (also on the first *Edit mask*) copies the
+**header mask**, the **loaded mask** or **nothing** into the edited mask, which becomes the loaded mask in
+use, shown in the compare view (red = header only, blue = only in the edited mask, purple = both). While
+editing the image does not pan (wheel zoom still works). Tools: **brush** mask / unmask (drag; radius
+1–200 px, remembered; strokes interpolated), **rectangle** mask / unmask (drag, dashed preview),
+**polygon** mask / unmask (click the corners, double-click to close; preview); **Shift** inverts the tool
+(erase with a mask tool, add with an unmask tool). **Mask q range** (ring between two q values, e.g. the
+beam stop). *Threshold…*: pixels with 0 counts in the shown frames; pixels above N counts; the hot / dead
+candidates of the detector check (B21); unmask everything. Flagged pixels (≥ 2³¹) stay out of the
+integration whatever the mask says. Undo / redo (↶ ↷, Ctrl+Z / Ctrl+Y, 40 steps). The status line gives
+the masked pixel count, the difference to the header mask (+ added / − removed) and *unsaved*. The cakes
+and integrated patterns of any mask come from one binner of all unflagged pixels with the mask as weights
+(≈ 0.2 s per change on 4.5 Mpx; brush strokes refresh the overlay while dragging and the integration on
+release). *Save mask as…* writes an EDF (uint8, 1 = masked; default name `<header mask>_edited.edf`), which
+then is the remembered loaded mask. Closing the window with unsaved edits asks Save / Discard / Cancel.
+
 **B23 — Sound** (frame bar: *♪*, *Hz/Å⁻¹*, *♪…* menu; `xrdlive/sonify.py`). The diffractogram is
 played as an amplitude spectrum: frequency f = k · q with a fixed k (*Hz/Å⁻¹*, default 100, 20–1000;
 Pt 111 → 277 Hz), so a phase keeps its chord whatever q range was measured (more range = more partials).
@@ -753,7 +770,7 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 
 | Check | Command |
 |---|---|
-| Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM, peak normalization, Gaussian peak fit B16, scan-number sort, width split / NMF / stick matching / classes / geometry / EDF / ring median / detector check / artefacts 1D and 2D B21, ring tracing B22, sound pitch scale / lengths / loudness / WAV B23) | `python tests/test_core.py` or `python -m pytest -q` |
+| Unit tests (phases, SNIP, parsing, partial writes, mask header, profile selection R4, manual profile + mismatch, FWHM, peak normalization, Gaussian peak fit B16, scan-number sort, width split / NMF / stick matching / classes / geometry / EDF / ring median / detector check / artefacts 1D and 2D B21, ring tracing B22, sound pitch scale / lengths / loudness / WAV B23, polygon / disk masks B24) | `python tests/test_core.py` or `python -m pytest -q` |
 | Calibration and Le Bail (R3, R5, R6), with rietx | `.venv\Scripts\python -m xrdlive.refine calibrate <CeO2.xye> --plot`, then `lebail …` |
 | Refinement tab: calibration, match flag, manual mismatched profile, fit + overlay, fit of an averaged frame, Rietveld weight fractions (or the reason there are none) (R8–R11) | `python tools/refine_gui_test.py <scan.zip> <CeO2.xye> [frame]` |
 | Intensity modes B8 (8 combinations, peak normalization, range dragging, peak trace), averaging of the shown frame B6a and frame comparison B15 (several scans, modes, waterfall, export, go-to, averaging windows, pinning in other scans, auto-pins for new scans, completion of growing scans, slider on its own line, pins of the last session: prompt, Load, Not now) | `python tools/compare_test.py <folder with ≥ 2 scans>` |
@@ -765,6 +782,7 @@ Planned (not implemented): f′/f″ above 70 keV (off: small at 120 keV); warm-
 | Live growth, partial files, auto-open newest (B4, B5) | `python tools/live_test.py <scan.zip>` |
 | Trend series per position and left-out scans B20 (peak fit and Refinement trends: split, positions shown, typed and right-click leave-out, aborted scans, heatmap grid with columns filled per position, two samples) | `python tools/series_test.py <PROCESSED sample folder> <other scan.zip> <profile folder>` |
 | Per-phase min I B10 (lines, heatmap, stick strip, hkl labels, hover follow the phase's threshold; larger of global and per-phase; per phase; kept over Reload and a restart) | `python tools/phasemin_test.py <scan.zip>` |
+| Mask editor B24 (starts from the header mask in the compare view, no panning while editing, q range empties the edited integration there, brush stroke, Shift erases, rectangle, polygon, undo / redo, thresholds, live integration, save and read back, remembered) | `python tools/maskedit_test.py <PROCESSED sample-06 folder> [scan]` |
 | Sound B23 (hear a frame 3 s, Play with ♪ over a scan at the fps, restart on wrap, Pause stops, Hz/Å⁻¹ doubles the pitch, WAV of frame and scan, remembered, one-frame scan plays 3 s and Play releases) | `python tools/sound_test.py <scan.zip> [one-frame .xye]` |
 | Detector image B22 and artefacts B21 (RAW frame of the shown frame, mask from the header, ring contrast as in the 1D pattern, mask off / overlay / hidden, phase rings within a pixel, cake q linked to the pattern, cursor ring, slider dragged 10→24 ends on 24, own slider linked both ways, RAW averaging −2/+2 = mean of the 5 frames, unlinked own frame and averaging, relinked, second mask: wrong size refused, compare counts, loaded mask hides its pixels and changes the cake, integrated header / loaded / file curves (header follows the file), ÷ T after a detector check, artefact rings and bands, Artefacts tab, masked gap at 6.51, double-click goes there) | `python tools/detview_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |
 | Phase character B21 (Ti layers as sharp components, Pt catalyst layer nanocrystalline, Ti peak bases crystalline, ionomer halo amorphous, crystalline → amorphous depth profile on the motor axis, frame cursor, detector check: mask found, honeycomb, module-row attenuation, ripple, ring statistics on demand, spottier Ti frame, EDF round trip, CSV, results dropped on another scan) | `python tools/amorph_test.py <PROCESSED sample-06 folder> [scan] [screenshot dir]` |

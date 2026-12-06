@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import os
 import threading
+import warnings
 import traceback
 from typing import Optional
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt, QObject, Signal
 
 from . import amorph2d, interlog
@@ -33,6 +34,9 @@ M_OFF, M_OVERLAY, M_HIDE, M_COMPARE = range(4)
 COMPARE_RGBA = {"header": (255, 0, 0, 120), "loaded": (0, 90, 255, 120), "both": (160, 0, 200, 120)}
 SCALES = ("log", "linear")
 N_RAYS = 720
+EDIT_TOOLS = ("brush: mask", "brush: unmask", "rectangle: mask", "rectangle: unmask", "polygon: mask",
+              "polygon: unmask")
+UNDO_MAX = 40
 FRAME_CACHE = 12     # RAW frames kept in memory for averaging / stepping (≈ 18 MB each)
 
 
@@ -85,6 +89,76 @@ class RingTracer:
             xs[k] = self.cc[k, a] + t * (self.cc[k, b] - self.cc[k, a])
         xs[-1], ys[-1] = xs[0], ys[0]
         return xs + 0.5, ys + 0.5
+
+
+class _EditItem(pg.GraphicsObject):
+    """Invisible item over the detector image that takes mouse drags / clicks while editing the mask."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.w = win
+        self._rect = QtCore.QRectF()
+
+    def set_rect(self, shape):
+        self.prepareGeometryChange()
+        self._rect = QtCore.QRectF(0, 0, shape[1], shape[0])
+
+    def boundingRect(self):
+        return self._rect
+
+    def paint(self, *args):
+        pass
+
+    def mouseDragEvent(self, ev):
+        if not self.w.editing() or ev.button() != Qt.LeftButton:
+            ev.ignore()
+            return
+        ev.accept()
+        p = ev.pos()
+        self.w._drag(ev.isStart(), ev.isFinish(), (p.x(), p.y()), bool(ev.modifiers() & Qt.ShiftModifier))
+
+    def mouseClickEvent(self, ev):
+        if not self.w.editing() or ev.button() != Qt.LeftButton:
+            ev.ignore()
+            return
+        ev.accept()
+        p = ev.pos()
+        self.w._click((p.x(), p.y()), ev.double(), bool(ev.modifiers() & Qt.ShiftModifier))
+
+
+def polygon_mask(shape, pts) -> np.ndarray:
+    """Pixels (centres) inside a polygon [(x = column, y = row), …] (even-odd rule)."""
+    out = np.zeros(shape, bool)
+    if len(pts) < 3:
+        return out
+    P = np.asarray(pts, float)
+    c0, c1 = max(0, int(np.floor(P[:, 0].min()))), min(shape[1], int(np.ceil(P[:, 0].max())) + 1)
+    r0, r1 = max(0, int(np.floor(P[:, 1].min()))), min(shape[0], int(np.ceil(P[:, 1].max())) + 1)
+    if c1 <= c0 or r1 <= r0:
+        return out
+    yy, xx = np.mgrid[r0:r1, c0:c1]
+    x, y = xx + 0.5, yy + 0.5
+    inside = np.zeros(x.shape, bool)
+    n = len(P)
+    for i in range(n):
+        xa, ya = P[i]
+        xb, yb = P[(i + 1) % n]
+        cond = (ya > y) != (yb > y)
+        with np.errstate(all="ignore"):
+            xin = (xb - xa) * (y - ya) / (yb - ya) + xa
+        inside ^= cond & (x < xin)
+    out[r0:r1, c0:c1] = inside
+    return out
+
+
+def disk_mask(shape, cx, cy, r) -> np.ndarray:
+    out = np.zeros(shape, bool)
+    c0, c1 = max(0, int(cx - r - 1)), min(shape[1], int(cx + r + 2))
+    r0, r1 = max(0, int(cy - r - 1)), min(shape[0], int(cy + r + 2))
+    if c1 > c0 and r1 > r0:
+        yy, xx = np.mgrid[r0:r1, c0:c1]
+        out[r0:r1, c0:c1] = (xx + 0.5 - cx) ** 2 + (yy + 0.5 - cy) ** 2 <= r * r
+    return out
 
 
 class _Sig(QObject):
@@ -192,6 +266,64 @@ class DetectorWindow(QtWidgets.QWidget):
         self.btn_prev.clicked.connect(lambda: self.step(-1))
         self.btn_next.clicked.connect(lambda: self.step(1))
 
+        # ---------------------------------------------------------- mask editor
+        self.btn_edit = QtWidgets.QPushButton("Edit mask")
+        self.btn_edit.setCheckable(True)
+        self.btn_edit.setToolTip("Edit a mask on the detector image; the integrated pattern under the cake follows "
+                                 "every change (blue = edited mask, red = header mask)")
+        self.btn_edit.toggled.connect(self._edit_toggled)
+        bar.addWidget(self.btn_edit)
+        ed = QtWidgets.QHBoxLayout()
+        self.edit_bar = QtWidgets.QWidget()
+        self.edit_bar.setLayout(ed)
+        ed.setContentsMargins(0, 0, 0, 0)
+        self.cmb_start = QtWidgets.QComboBox()
+        self.cmb_start.addItems(["start from header mask", "start from loaded mask", "start empty"])
+        self.cmb_start.setToolTip("What the edited mask starts as (applied with 'Start')")
+        self.btn_start = QtWidgets.QPushButton("Start")
+        self.btn_start.clicked.connect(self._start_edit)
+        self.cmb_tool = QtWidgets.QComboBox()
+        self.cmb_tool.addItems(EDIT_TOOLS)
+        self.cmb_tool.setToolTip("Brush: drag; rectangle: drag; polygon: click the corners, double-click to close. "
+                                 "Hold Shift to erase with an 'add' tool (and to add with an 'erase' tool).")
+        self.spin_brush = QtWidgets.QSpinBox(minimum=1, maximum=200, value=int(s.value("dv_brush", 8)), suffix=" px")
+        self.spin_brush.setToolTip("Brush radius")
+        self.spin_q0 = QtWidgets.QDoubleSpinBox(minimum=0, maximum=60, decimals=3, value=0.0, suffix=" Å⁻¹")
+        self.spin_q1 = QtWidgets.QDoubleSpinBox(minimum=0, maximum=60, decimals=3, value=0.3, suffix=" Å⁻¹")
+        self.btn_ring = QtWidgets.QPushButton("Mask q range")
+        self.btn_ring.setToolTip("Mask the ring between the two q values (e.g. the beam stop: 0 … 0.3)")
+        self.btn_ring.clicked.connect(lambda: self.apply_op("q range", lambda m: m | self._q_between()))
+        self.btn_thr = QtWidgets.QToolButton(text="Threshold…")
+        self.btn_thr.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        mt = QtWidgets.QMenu(self.btn_thr)
+        mt.addAction("Mask pixels with 0 counts (in the shown frames)", lambda: self.apply_op(
+            "zero counts", lambda m: m | ((self.cur["img"] <= 0) & ~self.cur["flag"])))
+        mt.addAction("Mask pixels above … counts", self._threshold_above)
+        mt.addAction("Mask hot / dead candidates of the detector check", self._mask_candidates)
+        mt.addAction("Unmask everything except flagged pixels", lambda: self.apply_op("unmask all", lambda m: m & False))
+        self.btn_thr.setMenu(mt)
+        self.btn_undo = QtWidgets.QToolButton(text="↶")
+        self.btn_undo.setToolTip("Undo (Ctrl+Z)")
+        self.btn_redo = QtWidgets.QToolButton(text="↷")
+        self.btn_redo.setToolTip("Redo (Ctrl+Y)")
+        self.btn_undo.clicked.connect(self.undo)
+        self.btn_redo.clicked.connect(self.redo)
+        QtGui.QShortcut(QtGui.QKeySequence.Undo, self, activated=self.undo)
+        QtGui.QShortcut(QtGui.QKeySequence.Redo, self, activated=self.redo)
+        self.btn_save_mask = QtWidgets.QPushButton("Save mask as…")
+        self.btn_save_mask.clicked.connect(lambda: self.save_mask())
+        self.lbl_edit = QtWidgets.QLabel("")
+        for w_ in (self.cmb_start, self.btn_start, QtWidgets.QLabel("tool"), self.cmb_tool, self.spin_brush,
+                   self.spin_q0, self.spin_q1, self.btn_ring, self.btn_thr, self.btn_undo, self.btn_redo,
+                   self.btn_save_mask):
+            ed.addWidget(w_)
+        ed.addWidget(self.lbl_edit, 1)
+        self.edit_bar.setVisible(False)
+        self.undo_stack, self.redo_stack = [], []
+        self.edit_dirty = False
+        self.edit_live = False
+        self._poly = []
+
         # ---------------------------------------------------------- views
         self.split = QtWidgets.QSplitter(Qt.Horizontal)
         self.gw = pg.GraphicsLayoutWidget()
@@ -206,6 +338,12 @@ class DetectorWindow(QtWidgets.QWidget):
         self.ov = pg.ImageItem()
         self.ov.setZValue(5)
         self.p_img.addItem(self.ov)
+        self.editor = _EditItem(self)
+        self.editor.setZValue(30)
+        self.p_img.addItem(self.editor)
+        self.preview = pg.PlotDataItem(pen=pg.mkPen((255, 255, 0), width=1.5, style=Qt.DashLine))
+        self.preview.setZValue(31)
+        self.p_img.addItem(self.preview)
         self.hist = pg.HistogramLUTItem()
         self.hist.setImageItem(self.img)
         self.hist.gradient.loadPreset("viridis")
@@ -248,6 +386,7 @@ class DetectorWindow(QtWidgets.QWidget):
         lay = QtWidgets.QVBoxLayout(self)
         lay.addLayout(top)
         lay.addLayout(bar)
+        lay.addWidget(self.edit_bar)
         lay.addWidget(self.split, 1)
         lay.addWidget(self.lbl_hover)
         geo = s.value("dv_geometry")
@@ -271,6 +410,7 @@ class DetectorWindow(QtWidgets.QWidget):
         s.setValue("dv_link", self.chk_link.isChecked())
         s.setValue("dv_geometry", self.saveGeometry())
         s.setValue("dv_linked", self.chk_linked.isChecked())
+        s.setValue("dv_brush", self.spin_brush.value())
         s.setValue("dv_avg_m", self.spin_m.value())
         s.setValue("dv_avg_p", self.spin_p.value())
 
@@ -280,6 +420,17 @@ class DetectorWindow(QtWidgets.QWidget):
         self.activateWindow()
         self._link(self.chk_link.isChecked())
         self.update_current()
+
+    def closeEvent(self, ev):
+        if self.edit_dirty and self.alt_mask is not None:
+            r = QtWidgets.QMessageBox.question(
+                self, "Edited mask", "The edited mask is not saved. Save it?",
+                QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel)
+            if r == QtWidgets.QMessageBox.Cancel or (r == QtWidgets.QMessageBox.Save and not self.save_mask()):
+                ev.ignore()
+                return
+            self.edit_dirty = False
+        super().closeEvent(ev)
 
     def hideEvent(self, ev):
         super().hideEvent(ev)
@@ -526,7 +677,7 @@ class DetectorWindow(QtWidgets.QWidget):
             cake_h, n_h = c["cake"], c["cake_n"]
         cake_a = n_a = None
         if have_alt:
-            cake_a, n_a = self._alt_binner(c).cake(ic)
+            cake_a, n_a = self._cake_with(c, ic, self.alt_mask)
         cake = cake_a if alt_on else cake_h
         self._draw_integrated(c, cake_h, n_h, cake_a, n_a, log)
         with np.errstate(all="ignore"):
@@ -540,7 +691,10 @@ class DetectorWindow(QtWidgets.QWidget):
         self.hist_c.setLevels(clo, chi_)
         nm = os.path.basename(c["mpath"]) if c["mpath"] else "none found"
         if have_alt:
-            nm += (f" · loaded: {os.path.basename(self.alt_path)}" + (" (in use)" if alt_on else ""))
+            an = os.path.basename(self.alt_path) if self.alt_path else "edited mask"
+            if self.alt_path and self.edit_dirty:
+                an += " (edited)"
+            nm += (f" · loaded: {an}" + (" (in use)" if alt_on else ""))
         avg = f" · mean of frames {c['lo']}–{c['hi']} ({c['hi'] - c['lo'] + 1})" if c["hi"] > c["lo"] else ""
         self.lbl.setText(f"<b>{c['key']}</b> — frame {c['pos']} (point #{c['pt']}){avg} · mask: {nm}"
                          + (" · ÷ T" if self.chk_T.isChecked() and T is not None else "") + cmp_txt)
@@ -574,7 +728,8 @@ class DetectorWindow(QtWidgets.QWidget):
         # the scan's own 1D file for this frame range, scaled onto the header-mask curve (other normalisation)
         sc = self.win.scan
         if sc is not None and sc.key == c["key"] and c["hi"] < sc.n_frames:
-            with np.errstate(all="ignore"):
+            with np.errstate(all="ignore"), warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
                 f1 = np.nanmean(sc.I[c["lo"]:c["hi"] + 1], axis=0)
                 fi = np.interp(qc, sc.q, f1, left=np.nan, right=np.nan)
                 rr = Ih / fi
@@ -584,6 +739,210 @@ class DetectorWindow(QtWidgets.QWidget):
                 self.int_curves["file"] = (qc, fi * k)
                 p.plot(qc, y(fi * k), pen=pg.mkPen((90, 90, 90), width=1, style=Qt.DashLine),
                        name="1D file (scaled)", connect="finite")
+
+    # ------------------------------------------------------------------ mask editor
+    def editing(self) -> bool:
+        return self.btn_edit.isChecked() and self.cur is not None and self.alt_mask is not None and self.edit_live
+
+    def _edit_toggled(self, on):
+        self.edit_bar.setVisible(on)
+        self.p_img.vb.setMouseEnabled(x=not on, y=not on)
+        if on and self.cur is not None and not getattr(self, "edit_live", False):
+            self._start_edit()
+        self.preview.setData([], [])
+        self._poly = []
+        self._update_edit_label()
+
+    def _start_edit(self):
+        c = self.cur
+        if c is None:
+            return
+        which = self.cmb_start.currentIndex()
+        if which == 1 and self.alt_mask is not None:
+            m = self.alt_mask.copy()
+        elif which == 2 or c["mask"] is None:
+            m = np.zeros(c["img"].shape, bool)
+        else:
+            m = c["mask"].copy()
+        self.alt_mask = m
+        self.alt_path = ""
+        self.edit_live = True
+        self.edit_dirty = False
+        self.undo_stack, self.redo_stack = [], []
+        self.editor.set_rect(m.shape)
+        self.cmb_which.setEnabled(True)
+        self.cmb_which.setCurrentIndex(1)
+        self.cmb_mask.setCurrentIndex(M_COMPARE)         # red = header only, blue = added, purple = both
+        interlog.action("mask editor: start", self.cmb_start.currentText(), f"{int(m.sum())} pixels")
+        self._show()
+
+    def _push_undo(self):
+        self.undo_stack.append(np.packbits(self.alt_mask))
+        del self.undo_stack[:-UNDO_MAX]
+        self.redo_stack.clear()
+
+    def apply_op(self, what: str, fn):
+        """Change the edited mask: fn(mask) → new mask (flagged pixels stay masked in the integration)."""
+        if not getattr(self, "edit_live", False):
+            self._start_edit()
+        if self.alt_mask is None:
+            return
+        new = np.asarray(fn(self.alt_mask.copy()), bool)
+        if np.array_equal(new, self.alt_mask):
+            return
+        self._push_undo()
+        d = int(new.sum()) - int(self.alt_mask.sum())
+        self.alt_mask = new
+        self.edit_dirty = True
+        interlog.action("mask editor", what, f"{d:+d} pixels")
+        self._after_edit()
+
+    def _after_edit(self):
+        self._alt_tried = True
+        self._show()
+        self._update_edit_label()
+
+    def undo(self):
+        if not self.undo_stack or self.alt_mask is None:
+            return
+        self.redo_stack.append(np.packbits(self.alt_mask))
+        self.alt_mask = np.unpackbits(self.undo_stack.pop(), count=self.alt_mask.size).reshape(self.alt_mask.shape).astype(bool)
+        self.edit_dirty = True
+        self._after_edit()
+
+    def redo(self):
+        if not self.redo_stack or self.alt_mask is None:
+            return
+        self.undo_stack.append(np.packbits(self.alt_mask))
+        self.alt_mask = np.unpackbits(self.redo_stack.pop(), count=self.alt_mask.size).reshape(self.alt_mask.shape).astype(bool)
+        self.edit_dirty = True
+        self._after_edit()
+
+    def _update_edit_label(self):
+        if self.alt_mask is None or not getattr(self, "edit_live", False):
+            self.lbl_edit.setText("")
+            return
+        hm = self.cur["mask"] if self.cur is not None and self.cur["mask"] is not None else None
+        extra = ""
+        if hm is not None:
+            extra = f" · vs header: +{int((self.alt_mask & ~hm).sum()):,} / −{int((hm & ~self.alt_mask).sum()):,}"
+        self.lbl_edit.setText(f"edited mask: {int(self.alt_mask.sum()):,} px{extra}"
+                              + (" · <b>unsaved</b>" if self.edit_dirty else ""))
+        self.lbl_edit.setTextFormat(Qt.RichText)
+        self.btn_undo.setEnabled(bool(self.undo_stack))
+        self.btn_redo.setEnabled(bool(self.redo_stack))
+
+    def _tool(self, shift: bool):
+        t = self.cmb_tool.currentText()
+        shape, act = t.split(": ")
+        add = (act == "mask") != shift
+        return shape, add
+
+    def _drag(self, start, finish, xy, shift):
+        shape, add = self._tool(shift)
+        if shape == "brush":
+            if start:
+                self._push_undo()
+                self._last = xy
+                self._stroke0 = int(self.alt_mask.sum())
+            r = float(self.spin_brush.value())
+            x0, y0 = getattr(self, "_last", xy)
+            n = max(1, int(np.hypot(xy[0] - x0, xy[1] - y0) / max(1.0, r / 2)))
+            for t in np.linspace(0, 1, n + 1):
+                d = disk_mask(self.alt_mask.shape, x0 + t * (xy[0] - x0), y0 + t * (xy[1] - y0), r)
+                if add:
+                    self.alt_mask |= d
+                else:
+                    self.alt_mask &= ~d
+            self._last = xy
+            self._draw_overlay_only()
+            if finish:
+                self.edit_dirty = True
+                interlog.action("mask editor", "brush " + ("mask" if add else "unmask"),
+                                f"{int(self.alt_mask.sum()) - self._stroke0:+d} pixels")
+                self._after_edit()
+        elif shape == "rectangle":
+            if start:
+                self._rect0 = xy
+            x0, y0 = self._rect0
+            self.preview.setData([x0, xy[0], xy[0], x0, x0], [y0, y0, xy[1], xy[1], y0])
+            if finish:
+                self.preview.setData([], [])
+                c0, c1 = sorted((x0, xy[0]))
+                r0, r1 = sorted((y0, xy[1]))
+                def fn(m, a=add):
+                    m[max(0, int(round(r0))):max(0, int(round(r1))), max(0, int(round(c0))):max(0, int(round(c1)))] = a
+                    return m
+                self.apply_op("rectangle " + ("mask" if add else "unmask"), fn)
+
+    def _click(self, xy, double, shift):
+        shape, add = self._tool(shift)
+        if shape != "polygon":
+            return
+        if double and (not self._poly or np.hypot(xy[0] - self._poly[-1][0], xy[1] - self._poly[-1][1]) > 0.5):
+            self._poly.append(xy)                      # the double-click's own point closes the polygon
+        if double and len(self._poly) >= 3:
+            pts = list(self._poly)
+            self._poly = []
+            self.preview.setData([], [])
+            inside = polygon_mask(self.alt_mask.shape, pts)
+            self.apply_op("polygon " + ("mask" if add else "unmask"), lambda m: (m | inside) if add else (m & ~inside))
+            return
+        self._poly.append(xy)
+        P = np.asarray(self._poly + [self._poly[0]])
+        self.preview.setData(P[:, 0], P[:, 1])
+
+    def _draw_overlay_only(self):
+        """Fast overlay refresh while a brush stroke is in progress (integration updates on release)."""
+        c = self.cur
+        hm = c["mask"] if c["mask"] is not None else np.zeros(c["img"].shape, bool)
+        am = self.alt_mask
+        rgba = np.zeros(am.shape + (4,), np.ubyte)
+        if self.cmb_mask.currentIndex() == M_COMPARE:
+            rgba[hm & ~am], rgba[am & ~hm], rgba[hm & am] = (COMPARE_RGBA["header"], COMPARE_RGBA["loaded"],
+                                                             COMPARE_RGBA["both"])
+        else:
+            rgba[am] = (255, 0, 0, 110)
+        self.ov.setImage(rgba, autoLevels=False)
+        self.ov.setVisible(True)
+
+    def _q_between(self):
+        a, b = sorted((self.spin_q0.value(), self.spin_q1.value()))
+        q = self.cur["geo"]["q"]
+        return (q >= a) & (q <= b)
+
+    def _threshold_above(self):
+        v, ok = QtWidgets.QInputDialog.getDouble(self, "Mask bright pixels", "Mask pixels above (counts, shown frames):",
+                                                 float(np.nanpercentile(self.cur["img"], 99.99)), 0, 1e12, 1)
+        if ok:
+            self.mask_above(v)
+
+    def mask_above(self, v: float):
+        self.apply_op(f"above {v:g} counts", lambda m: m | (np.nan_to_num(self.cur["img"]) > v))
+
+    def _mask_candidates(self):
+        aw = getattr(self.win, "amorphwin", None)
+        if aw is None or aw.res2 is None or aw.res2.T.shape != self.cur["img"].shape:
+            QtWidgets.QMessageBox.information(self, "Mask", "Run the detector check (Phase character window) first.")
+            return
+        self.apply_op("hot / dead candidates", lambda m: m | aw.res2.hot | aw.res2.cold)
+
+    def save_mask(self, path: str = "") -> str:
+        if self.alt_mask is None:
+            return ""
+        if not path:
+            base = (self.cur or {}).get("mpath") or "mask.edf"
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save mask", os.path.splitext(base)[0] + "_edited.edf",
+                                                            "EDF masks (*.edf)")
+            if not path:
+                return ""
+        amorph2d.write_edf(path, self.alt_mask.astype(np.uint8))
+        self.alt_path = path
+        self.edit_dirty = False
+        interlog.action("mask editor: saved", path, f"{int(self.alt_mask.sum())} pixels")
+        self._update_edit_label()
+        self._show()
+        return path
 
     def active_mask(self):
         """The mask in use: the header's, or the loaded one (when chosen and loaded)."""
@@ -630,6 +989,23 @@ class DetectorWindow(QtWidgets.QWidget):
         err = self.load_mask(path)
         if err:
             QtWidgets.QMessageBox.warning(self, "Mask", err)
+
+    def _cake_with(self, c, ic, mask):
+        """Cake of a corrected image with any mask, from one binner of all unflagged pixels (bincount only:
+        fast enough to follow mask edits live)."""
+        g = c["geo"]
+        k = "_all_unflagged"
+        if k not in g["binners"]:
+            g["binners"][k] = amorph2d.Binner(g["q"], g["chi"], ~c["flag"], nq=1500, nchi=360)
+        B = g["binners"][k]
+        v = np.asarray(ic, np.float64).ravel()[B.idx]
+        keep = np.isfinite(v) & ~np.asarray(mask, bool).ravel()[B.idx]
+        flat = (B.cb * B.nq + B.qb)[keep]
+        n = B.nq * B.nchi
+        ssum = np.bincount(flat, weights=v[keep], minlength=n).reshape(B.nchi, B.nq)
+        cnt = np.bincount(flat, minlength=n).reshape(B.nchi, B.nq)
+        with np.errstate(all="ignore"):
+            return np.where(cnt > 0, ssum / cnt, np.nan), cnt
 
     def _alt_binner(self, c):
         g = c["geo"]
