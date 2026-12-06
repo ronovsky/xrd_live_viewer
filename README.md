@@ -171,7 +171,7 @@ git pull
 ```
 
 ```powershell
-.venv\Scripts\python tools\maskedit_test.py "C:\path	o\PROCESSED_DATA_electrolyzer_Pt_and_Ir_120kV"
+.venv\Scripts\python tools\maskedit_test.py "C:\path\to\PROCESSED_DATA\06_electrolyzer_Pt_and_Ir_120kV"
 ```
 
 ```powershell
